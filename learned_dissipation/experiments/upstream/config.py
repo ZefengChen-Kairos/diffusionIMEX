@@ -1,0 +1,6 @@
+GAMMA   = 1.4
+EPS     = 1.0
+RHO_MIN = 1.0e-12
+P_MIN   = 1.0e-12
+SMALL   = 1.0e-14
+ACOUSTIC_DAMP = 0.0
