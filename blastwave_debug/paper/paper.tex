@@ -177,7 +177,7 @@
 
 % Here goes the abstract
 \begin{abstract}
-We present an adaptive implicit--explicit (IMEX) finite volume scheme for the ideal magnetohydrodynamics equations. The flux is split into advective, acoustic and magnetic parts, and the fractions of the acoustic and magnetic parts treated explicitly are governed by two independent local parameters, $\epsM$ and $\epsB$, driven by the acoustic and the Alfv\'en Mach number. Each stiffness is therefore transferred to the implicit solver on its own: the channel that is not stiff is returned to an upwind Riemann solver, the explicit time step is freed from the sound-speed and from the Alfv\'en-speed constraint separately, and in the supersonic and super-Alfv\'enic regime the scheme reduces to a fully explicit Godunov-type method. The explicit flux is an HLLEM solver that resolves contact and rotational discontinuities sharply down to the stiff limit, combined with a third-order characteristic WENO reconstruction. On the implicit side an unstaggered potential-based constrained transport is written as a linear map of the momentum and embedded in the pressure operator, so that each stage solves for a magnetic predictor and then for the pressure without an outer iteration; pressure positivity is enforced by a nested Newton iteration. Numerical experiments from the near-incompressible to the supersonic regime confirm third-order accuracy, the asymptotic-preserving behaviour, a time step four orders of magnitude larger than the explicit one at the lowest Mach number considered, positivity of density and pressure, and a divergence-free magnetic field.
+We present an adaptive implicit--explicit (IMEX) finite volume scheme for the ideal magnetohydrodynamics equations. The flux is split into advective, acoustic and magnetic parts, and the fractions of the acoustic and magnetic parts treated explicitly are governed by two independent local parameters, $\epsM$ and $\epsB$, driven by the acoustic and the Alfv\'en Mach number. Each stiffness is therefore transferred to the implicit solver on its own: the channel that is not stiff is returned to an upwind Riemann solver, the explicit time step is freed from the sound-speed and from the Alfv\'en-speed constraint separately, and in the supersonic and super-Alfv\'enic regime the scheme reduces to a fully explicit Godunov-type method. The explicit flux is an HLLEM solver that resolves contact and rotational discontinuities sharply down to the stiff limit, combined with a third-order characteristic WENO reconstruction. On the implicit side an unstaggered potential-based constrained transport is written as a linear map of the momentum and embedded in the pressure operator, so that each stage solves for a magnetic predictor and then for the pressure without an outer iteration; pressure positivity is enforced by a nested Newton iteration. Numerical experiments from the near-incompressible to the supersonic regime confirm third-order accuracy, the asymptotic-preserving behaviour, positivity of density and pressure, and a divergence-free magnetic field.
 \end{abstract}
 
 % Use if graphical abstract is present
@@ -3022,9 +3022,7 @@ buys here, and what the second parameter costs. The admissible step exceeds
 that of a fully explicit discretisation---bounded by the fastest characteristic
 speed---by a factor rising to $86.5$ at $\rho_0=10^{-5}$, with the design order
 retained throughout; at $\rho_0\ge10^{-1}$ the flow is still transonic and
-there is nothing to gain. The gain is smaller than the four orders of magnitude
-reached in the Kelvin--Helmholtz test of Section~\ref{sec:KH} because this test
-is high-$\beta$ throughout:
+there is nothing to gain. This test is high-$\beta$ throughout:
 $\epsB$ saturates in the annulus where the Alfv\'en speed is already a few
 times the flow speed, and that annulus, not the vortex core, sets
 $\max_\Omega|\tilde\lambda^{c}_{\max}|$. Pinning $\epsB$ to zero removes it and
@@ -3616,11 +3614,6 @@ explicit discretisation with a dissipation set by the sound speed would damp
 the vortical structures increasingly as $M_x$ decreases, as reported
 in~\cite{BoscheriThomann2024}.
 
-The time step of the scheme is set by the material velocity, whereas a fully
-explicit discretisation is restricted by the fast magnetosonic speed. The
-ratio of the two grows in inverse proportion to $M_x$ and reaches
-$1.6\times10^{4}$ at $M_x=10^{-4}$.
-
 The discrete divergence of the magnetic field, measured in the maximum norm at
 every time step, stays at $2.4\times10^{-14}$ relative to $\max\|\Bb\|/h$ in
 all four runs.
@@ -3696,15 +3689,10 @@ measured orders approach three from below at unit background density and
 exceed it in the stiffest cases, where the coarse grids are still
 pre-asymptotic.
 The time step is governed by the material velocity wherever the corresponding
-Mach number is small, independently for the two channels: in the
-Kelvin--Helmholtz test the measured ratio to the magnetosonic step of a fully
-explicit discretisation grows in inverse proportion to $M_x$ and exceeds four
-orders of magnitude at $M_x=10^{-4}$. Where neither Mach number is small the
-gain disappears by construction, as in the blast wave, whose global step is set
-by the supersonic interior of the bubble.
-The gain of the second parameter over a single one is likewise
-regime-dependent, and lies with the strongly magnetised rather than with the
-high-$\beta$ mixed regime.
+Mach number is small, independently for the two channels.
+The gain of the second parameter over a single one is regime-dependent, and
+lies with the strongly magnetised rather than with the high-$\beta$ mixed
+regime.
 Shock-dominated problems are computed without tuning of the parameters, and the
 magnetic field remains divergence-free to machine precision in the discrete
 sense of Section~\ref{sec:CT}: relative to $\max\|\Bb\|/h$, the size of each
