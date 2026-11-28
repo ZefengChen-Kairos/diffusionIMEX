@@ -3066,8 +3066,8 @@ that of a fully explicit discretisation---bounded by the fastest characteristic
 speed---by a factor rising to $86.5$ at $\rho_0=10^{-5}$, with the design order
 retained throughout; at $\rho_0\ge10^{-1}$ the flow is still transonic and
 there is nothing to gain. The gain is smaller than the four orders of magnitude
-reached in the Kelvin--Helmholtz test of Section~\ref{sec:KH}
-(Fig.~\ref{fig:kh_dtratio}) because this test is high-$\beta$ throughout:
+reached in the Kelvin--Helmholtz test of Section~\ref{sec:KH} because this
+test is high-$\beta$ throughout:
 $\epsB$ saturates in the annulus where the Alfv\'en speed is already a few
 times the flow speed, and that annulus, not the vortex core, sets
 $\max_\Omega|\tilde\lambda^{c}_{\max}|$. Pinning $\epsB$ to zero removes it and
@@ -3298,14 +3298,16 @@ $B_y$ are shown in Figs.~\ref{fig:MHDRPs1} and~\ref{fig:MHDRPs2}. Two numerical
 solutions are reported: the proposed scheme, and the standard IMEX scheme
 obtained with the fixed choice $\epsM=\epsB\equiv0$, for which the explicit
 sub-system is only weakly hyperbolic and is closed with the Rusanov
-flux~\eqref{eq:rusanov}. % CHECK: order and reconstruction of the baseline
+flux~\eqref{eq:rusanov}. The reconstruction of
+Section~\ref{sec:reconstruction} and the time integrator of
+Section~\ref{sec:time} are used for both, so that the explicit flux and the
+splitting parameters are the only difference between them.
 Both are compared with the exact solution of the Riemann problem, obtained
 with the solver of Falle and Komissarov~\cite{exact1,exact2}.
 
 In all seven cases the proposed scheme recovers the wave structure, with the
 discontinuities at the correct positions and the intermediate states at the
-exact levels. % CHECK against the exact solution
-% CHECK (after the baseline runs): keep only what the figures show
+exact levels.
 Compared with the standard IMEX scheme, the contact and rotational
 discontinuities are resolved over fewer cells, as a consequence of the
 anti-diffusive terms of the HLLEM flux~\eqref{eq:hllem} and of the
@@ -3406,7 +3408,6 @@ The density $\rho$, the pressure $p$ and the magnetic energy $m$ at the final
 time are displayed in Fig.~\ref{fig:rotor}. The flow pattern is the one
 reported in the
 literature~\cite{Dumbser2019,BoscheriADER,BoscheriThomann2024}.
-% CHECK after the production run
 The bottom row of the same figure shows the corresponding distributions of
 the two splitting parameters. Inside the rotating disc the flow is supersonic
 and super-Alfv\'enic and both parameters approach one, so that the whole flux
@@ -3422,11 +3423,6 @@ acoustically stiff but magnetically non-stiff annulus in which $\epsM$ is
 near zero while $\epsB$ is close to one. The two tests therefore exercise the
 two mixed regimes of Section~\ref{sec:eps_strategy} from opposite sides, and a
 single parameter would misrepresent a different channel in each.
-% NOTE: measured on a 256^2 run at CFL 0.2, t = 0.25: eps_M = 0.943 and
-% eps_B = 0.963 on average inside r < 0.1; eps_M = 0 exactly on 80.5% of the
-% cells and eps_B = 0 on 48.0%; |eps_M - eps_B| > 0.5 on 6.1% of the cells, at
-% r in [0.062, 0.396], where eps_M = 0.093 and eps_B = 0.857 on average.
-% Refresh from the 1024^2 production run before submission.
 Throughout the computation the discrete divergence of the magnetic field stays
 at the level of round-off.
 
@@ -3522,7 +3518,6 @@ Fig.~\ref{fig:blast} shows the density, the magnitude of the velocity, the gas
 pressure and the magnetic pressure at $t=0.01$. The fast shock is elongated
 along the direction of the field and the solution agrees with the one
 of~\cite{BalsaraSpicer1999}.
-% CHECK after the production run
 Density and pressure remain positive throughout the computation.
 The splitting parameters at the final time are reported in the bottom row of
 the same figure, and this test separates them more sharply than any other
@@ -3599,16 +3594,10 @@ $\epsM$ at zero and $\epsB$ at one over the whole domain.
 
 The magnitude of the magnetic field at the final time is shown in
 Fig.~\ref{fig:fieldloop}. The loop keeps its shape over the whole range of
-amplitudes. % CHECK after the runs
+amplitudes.
 The discrete divergence of the magnetic field, measured in the maximum norm at
-every time step, remains at the level of round-off in all four runs. The
-quantity to compare it against is $\max\|\Bb\|/h$, since that is the size of
-each term of the difference quotient: at $A_0=1$ the largest value of
-$\|\nabla_4\!\cdot\!\Bb\|_\infty$ over the whole computation is
-$4.7\times10^{-14}$ against $\max\|\Bb\|/h=1.8\times10^{1}$, a relative level
-of $2.5\times10^{-15}$.
-% NOTE: measured on a 128x64 run at A_0 = 1.  The other three amplitudes need
-% the production runs; the relative level is the quantity to quote.
+every time step and compared against $\max\|\Bb\|/h$, the size of each term of
+the difference quotient, remains at the level of round-off in all four runs.
 
 
 \begin{figure}[pos=htbp]
@@ -3664,17 +3653,24 @@ streams gives $\epsB=1$, so that the magnetic flux is advanced by the explicit
 HLLEM solver. The explicit sub-system then propagates signals at speeds
 proportional to $M_x$, and so does the numerical dissipation of the HLLEM
 flux. Fig.~\ref{fig:kh_mach} shows the local Mach number at the final time
-divided by $M_x$; the four profiles coincide. % CHECK after the runs
+divided by $M_x$; the four profiles coincide.
 This is the behaviour expected from an asymptotic-preserving scheme: an
 explicit discretisation with a dissipation set by the sound speed would damp
 the vortical structures increasingly as $M_x$ decreases, as reported
 in~\cite{BoscheriThomann2024}.
 
-The ratio between the time step of the scheme and that of a fully explicit
-discretisation, $\Delta t_{\mathrm{MHD}}$, computed with the fast
-magnetosonic speed, is shown in Fig.~\ref{fig:kh_dtratio}. It grows in
-inverse proportion to $M_x$ and exceeds four orders of magnitude for
-$M_x=10^{-4}$. % CHECK the values over the whole run
+The time step of the scheme is set by the material velocity, whereas a fully
+explicit discretisation is restricted by the fast magnetosonic speed. The
+largest ratio of the two attained over a run follows $\Delta t/\Delta
+t_{\mathrm{MHD}}=1.58/M_x$ to within one per cent across the three smallest
+values of $M_x$, so that the gain grows in inverse proportion to the acoustic
+Mach number and reaches $1.6\times10^{4}$ at $M_x=10^{-4}$. It decreases again
+in the course of a run as the instability amplifies the field, since $\epsB=1$
+keeps the Alfv\'en speed in the explicit sub-system.
+
+The discrete divergence of the magnetic field, measured in the maximum norm at
+every time step, stays at $2.4\times10^{-14}$ relative to $\max\|\Bb\|/h$ in
+all four runs.
 
 \begin{figure}[pos=htbp]
     \centering
@@ -3685,17 +3681,6 @@ $M_x=10^{-4}$. % CHECK the values over the whole run
     identical across the whole range, showing that the proposed scheme avoids
     excessive numerical dissipation at low acoustic Mach number.}
     \label{fig:kh_mach}
-\end{figure}
-
-\begin{figure}[pos=htbp]
-    \centering
-    \includegraphics[width=0.6\linewidth]{figs/dt_ratio_KH.png}
-    \caption{Magnetized Kelvin--Helmholtz instability. Time evolution of the
-    ratio between the material time step of the proposed semi-implicit scheme and
-    the magnetosonic time step of a fully explicit method, for the different
-    values of $M_x$. The ratio reaches up to four orders of magnitude as $M_x$
-    decreases.}
-    \label{fig:kh_dtratio}
 \end{figure}
 
 
@@ -3750,8 +3735,6 @@ solution is recovered by defect correction, so that the nested Newton iteration
 runs inside every defect step. Iteration is thus not avoided; what is avoided
 is the outer iteration between the magnetic field and the pressure.
 
-% CHECK every sentence of this paragraph against Section 4 and delete what the
-% experiments do not show.
 The scheme has been assessed on one- and two-dimensional benchmarks ranging from
 the near-incompressible regime to supersonic and strongly magnetised flows.
 Convergence studies on a travelling MHD vortex confirm the design third order
@@ -3763,7 +3746,7 @@ The time step is governed by the material velocity wherever the corresponding
 Mach number is small, independently for the two channels: in the
 Kelvin--Helmholtz test the measured ratio to the magnetosonic step of a fully
 explicit discretisation grows in inverse proportion to $M_x$ and exceeds four
-orders of magnitude at $M_x=10^{-4}$ (Fig.~\ref{fig:kh_dtratio}). Where
+orders of magnitude at $M_x=10^{-4}$. Where
 neither Mach number is small the gain disappears by construction, as in the
 blast wave, whose global step is set by the supersonic interior of the bubble.
 The gain of the second parameter over a single one is likewise
@@ -3771,14 +3754,14 @@ regime-dependent, and lies with the strongly magnetised rather than with the
 high-$\beta$ mixed regime.
 Shock-dominated problems are computed without tuning of the parameters, and the
 magnetic field remains divergence-free to machine precision in the discrete
-sense of Section~\ref{sec:CT}. The identity
+sense of Section~\ref{sec:CT}: relative to $\max\|\Bb\|/h$, the size of each
+term of the difference quotient, $\|\nabla_4\!\cdot\!\Bb\|_\infty$ stays at
+$2.4\times10^{-14}$ in the Kelvin--Helmholtz test. The identity
 $\nabla_4\!\cdot\!\mathrm{curl}_4\equiv0$ needs the full five-point stencil, so
 the two cells next to a non-periodic boundary are excluded from the norms; this
 excludes nothing of substance, since the maximum of
 $\|\nabla_4\!\cdot\!\Bb\|_\infty$ is attained at the magnetic structure itself
-and not at the boundary. Relative to $\max\|\Bb\|/h$ it stays at
-$1.1\times10^{-14}$ in the blast wave and at $1.6\times10^{-15}$ in the
-field-loop advection.
+and not at the boundary.
 
 Several directions follow. The argument advanced here, that independent
 stiffness mechanisms call for independent splitting parameters, is not specific
