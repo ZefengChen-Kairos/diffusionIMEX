@@ -3582,121 +3582,43 @@ stiffness mechanisms of compressible MHD are controlled by distinct
 dimensionless numbers, each is thereby transferred to the implicit solver
 independently of the other.
 
-The first contribution is the characteristic structure of this splitting, and it
-has two halves that serve different parts of the scheme. The Alfv\'en speeds
-follow from a quadratic in $\epsB$ alone and the magnetosonic speeds from a
-quartic in both parameters, with real roots at every value of the two
-parameters; that is what makes the explicit CFL condition and the wave-speed
-envelope of the Riemann solver well defined. Whenever in addition $\epsM>0$ the
-explicit sub-system is strongly hyperbolic, and the resulting complete basis is
-what allows the characteristic reconstruction to be carried out in the split
-basis---bounded away from $\epsM=0$, where the basis degenerates while the flux
-does not. Independently of both, and at every value of the parameters, an exact block decomposition confines the singular limits of the
-eigenvectors to sub-blocks treated in closed form: the divergence mode is
-decoupled, and the Alfv\'en fields span a two-dimensional invariant subspace
-whose dual functionals annihilate every other wave family. It is this second half
-that makes a wave-resolving Riemann solver possible in the stiff limit, where the
-complete basis is lost and where the standard three-way splitting, whose explicit
-spectrum collapses onto $\{0,u\}$, retains no trace of the rotational
-discontinuities at all. We use HLLEM in a $\delta_k$-driven form whose wave-speed
-envelope is built from the split spectrum itself.
+The first contribution is the characteristic structure of this splitting. The
+Alfv\'en speeds follow from a quadratic in $\epsB$ alone and the magnetosonic
+speeds from a quartic in both parameters, with real roots at every value of the
+two parameters, which is what makes the explicit CFL condition and the
+wave-speed envelope of the Riemann solver well defined; for $\epsM>0$ the
+explicit sub-system is in addition strongly hyperbolic, and the resulting
+complete basis carries the characteristic reconstruction. Independently of
+that, and at every value of the parameters, an exact block decomposition
+confines the singular limits of the eigenvectors to sub-blocks treated in
+closed form, so that the Alfv\'en projection is available explicitly. It is
+this that makes a wave-resolving Riemann solver possible in the stiff limit,
+where the complete basis is lost and the explicit spectrum of the standard
+three-way splitting retains no trace of the rotational discontinuities.
 
 The second contribution concerns the implicit step. The kinetic and magnetic
-energies are linearised about the explicit argument of the partitioned IMEX
-Runge--Kutta scheme, and the unstaggered, potential-based constrained transport
-is written as a linear map of the momentum; both are embedded in the pressure
-operator. Each stage then solves for a magnetic predictor and then for the
-pressure, without an outer iteration between the two, the latter being balanced
-with a divergence-free field throughout its solution. The total energy is
-conserved without a second pressure solve, and the third order of the time
-integrator is retained. Positivity of the pressure is enforced with the
-mechanism of~\cite{MHDIMEX}, whose modified pressure relation makes the system
-nonlinear and is solved by a nested Newton iteration; since that mechanism needs
-an M-matrix, it is applied to a second-order operator and the fourth-order
-solution is recovered by defect correction, so that the nested Newton iteration
-runs inside every defect step. Iteration is thus not avoided; what is avoided
-is the outer iteration between the magnetic field and the pressure.
+energies are linearised consistently with the partitioned IMEX Runge--Kutta
+scheme, and the unstaggered, potential-based constrained transport is written
+as a linear map of the momentum; both are embedded in the pressure operator, so
+that each stage solves for a magnetic predictor and then for the pressure
+without an outer iteration between the two. The total energy is conserved
+without a second pressure solve and the third order of the time integrator is
+retained. Pressure positivity is enforced by a nested Newton iteration on a
+second-order M-matrix operator, the fourth-order solution being recovered by
+defect correction.
 
-The scheme has been assessed on one- and two-dimensional benchmarks ranging from
-the near-incompressible regime to supersonic and strongly magnetised flows.
-Convergence studies on a travelling MHD vortex confirm the design third order
-for all variables, in the low-Mach and in the low-Alfv\'en limit alike.
-The time step is governed by the material velocity wherever the corresponding
-Mach number is small, independently for the two channels.
-The magnetic field remains divergence-free to machine precision in the discrete
-sense of Section~\ref{sec:CT}: relative to $\max\|\Bb\|/h$, the size of each
-term of the difference quotient, $\|\nabla_4\!\cdot\!\Bb\|_\infty$ stays at
-$2.4\times10^{-14}$ in the Kelvin--Helmholtz test. The identity
-$\nabla_4\!\cdot\!\mathrm{curl}_4\equiv0$ needs the full five-point stencil, so
-the two cells next to a non-periodic boundary are excluded from the norms; this
-excludes nothing of substance, since the maximum of
-$\|\nabla_4\!\cdot\!\Bb\|_\infty$ is attained at the magnetic structure itself
-and not at the boundary.
+Numerical experiments from the near-incompressible regime to supersonic and
+strongly magnetised flows confirm the design third order for all variables, a
+time step governed by the material velocity wherever the corresponding Mach
+number is small, and a magnetic field that remains divergence-free to machine
+precision.
 
-Several directions follow. The argument advanced here, that independent
-stiffness mechanisms call for independent splitting parameters, is not specific
-to two: Hall MHD supplies a natural third instance, its whistler branch
-introducing a time-step restriction that scales as $\Delta x^{2}$ and is governed
-by its own dimensionless number. A second direction concerns the switching
-function. Both $\eps$ and the shock indicator are driven by the velocity field
-and are therefore blind to a large pressure jump in a fluid at rest, as at the
-initial interface of the blast wave; coupling the parameters to a measure of
-departure from equilibrium is a question we intend to pursue. On the analytical
-side, the convergence of the defect correction and the stability of the scheme
-at large Alfv\'en CFL numbers are supported here by numerical evidence only.
-Finally, the extension to three space dimensions is not a transcription: the
-scalar potential $A_z$ of Section~\ref{sec:CT} becomes a vector potential, with
-the gauge freedom that entails, and the linear map of the momentum has to be
-rebuilt accordingly. Combining the discrete divergence-free property with the
-positivity framework of Wu and Shu~\cite{WuShu2018,WuShu2019} may allow the constructive
-admissibility mechanisms of Section~\ref{sec:zslimiter} to be replaced by a
-provable bound on the evolved cell averages.
-% Numbered list
-% Use the style of numbering in square brackets.
-% If nothing is used, default style will be taken.
-%\begin{enumerate}[a)]
-%\item 
-%\item 
-%\item 
-%\end{enumerate}  
-
-% Unnumbered list
-%\begin{itemize}
-%\item 
-%\item 
-%\item 
-%\end{itemize}  
-
-% Description list
-%\begin{description}
-%\item[]
-%\item[] 
-%\item[] 
-%\end{description}  
+The argument advanced here, that independent stiffness mechanisms call for
+independent splitting parameters, is not specific to two: Hall MHD supplies a
+natural third instance, its whistler branch introducing a time-step restriction
+that scales as $\Delta x^{2}$ and is governed by its own dimensionless number.
 
 
-
-% Uncomment and use as the case may be
-%\begin{theorem} 
-%\end{theorem}
-
-% Uncomment and use as the case may be
-%\begin{lemma} 
-%\end{lemma}
-
-%% The Appendices part is started with the command \appendix;
-%% appendix sections are then done as normal sections
-%% \appendix
-
-
-
-% To print the credit authorship contribution details
-
-
-%% Loading bibliography style file
-%\bibliographystyle{model1-num-names}
-
-% Loading bibliography database
 \bibliographystyle{elsarticle-num}
 % Loading bibliography database
 \bibliography{cas-refs}
