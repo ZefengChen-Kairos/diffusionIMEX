@@ -3211,11 +3211,11 @@ anti-diffusive terms of the HLLEM flux~\eqref{eq:hllem} and of the
 reconstruction in the split characteristic variables. RP7 is the one of the
 seven that lies in a mixed regime of Section~\ref{sec:eps_strategy}: the flow is
 subsonic, while $u+c_a=0$ holds its Alfv\'en Mach number at unity, so the
-acoustic flux is implicit and the magnetic flux is advanced explicitly. The
-standard IMEX solution shown beside it, with both fluxes implicit, is therefore
-nearly what a single parameter driven by the more restrictive of the two Mach
-numbers would give there. In the remaining six the initial states have both
-Mach numbers on the same side of the switch~\eqref{eq:switch}.
+acoustic flux is implicit while the magnetic flux is advanced explicitly. The
+Alfv\'en fields therefore appear in the explicit spectrum, the anti-diffusion
+coefficients $\delta_k$ have them to act on, and the rotational discontinuity is
+carried by the upwind solver, which is what resolves it over the fewer cells
+seen in Fig.~\ref{fig:MHDRPs2}.
 For RP1 the computed solution displays the familiar compound wave, with an
 accompanying overshoot in density and pressure; this feature is shared by
 standard finite volume methods for ideal MHD and is found with the
