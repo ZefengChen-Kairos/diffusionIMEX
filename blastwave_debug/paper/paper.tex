@@ -346,7 +346,7 @@ bounded uniformly in $\epsM$. Of the two singular limits of the closed-form
 eigenvectors, only the remaining aligned sector requires a numerical inverse.
 
 The order of accuracy is, by itself, a specification rather than a
-contribution: high-order, asymptotic-preserving, divergence-free
+contribution: high-order, asymptotic-preserving~\cite{Jin1999}, divergence-free
 discretisations of MHD have been built before, among them the finite-difference
 WENO schemes with constrained transport of Chen, Wu and
 Xiong~\cite{ChenWuXiong2023}. What has to be shown is that the splitting and
@@ -1271,7 +1271,8 @@ The averaged state is the Cargo--Gallice MHD Roe mean~\cite{CargoGallice1997},
 \end{equation}
 where $H=(E+p+\tfrac12\|\mathbf B\|^2)/\rho$ is the total specific enthalpy, and the
 Roe sound speed is
-$\tilde a^2=(\gamma-1)\big(\tilde H-\tfrac12\|\tilde{\mathbf u}\|^2-\|\tilde{\mathbf B}\|^2/\tilde\rho\big)$. The wave-speed envelope is given by the Einfeldt estimates built from the extreme
+$\tilde a^2=(\gamma-1)\big(\tilde H-\tfrac12\|\tilde{\mathbf u}\|^2-\|\tilde{\mathbf B}\|^2/\tilde\rho\big)$. The wave-speed envelope is given by the Einfeldt
+estimates~\cite{Einfeldt1988} built from the extreme
 \emph{split} eigenvalues of the left, right and Roe-average states. Denoting by
 $\tilde\lambda^{\mp}_{f}(\mathbf{U})$ the smallest and largest roots of the magnetosonic
 quartic~\eqref{eq:ms_disp} at a state $\mathbf{U}$,
@@ -3417,7 +3418,8 @@ differ by more than one half over about two fifths of the domain, with
 $\epsM\approx1$ and $\epsB\approx0$ there, so that over that annulus the
 magnetic flux is carried by the implicit operator while the supersonic acoustic
 flux stays with the upwind solver.
-% NOTE: the two-fifths figure and the eps statistics were measured on a 256^2
+% NOTE: the two-fifths figure appears BOTH here and in the introduction
+% (search "two fifths"); update both.  It and the eps statistics were measured on a 256^2
 % run at CFL 0.2 (eps_M = 0 on 46.0% and = 1 on 38.5% of the cells; eps_B = 0 on
 % 77.7% and = 1 on 2.6%; |eps_M - eps_B| > 0.5 on 41.3%).  Refresh them from the
 % 1000^2 production run before submission.
@@ -3619,9 +3621,6 @@ exceed it in the stiffest cases, where the coarse grids are still
 pre-asymptotic.
 The time step is governed by the material velocity wherever the corresponding
 Mach number is small, independently for the two channels.
-The gain of the second parameter over a single one is regime-dependent, and
-lies with the strongly magnetised rather than with the high-$\beta$ mixed
-regime.
 Shock-dominated problems are computed without tuning of the parameters, and the
 magnetic field remains divergence-free to machine precision in the discrete
 sense of Section~\ref{sec:CT}: relative to $\max\|\Bb\|/h$, the size of each
