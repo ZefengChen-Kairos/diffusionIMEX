@@ -59,7 +59,11 @@
 \renewcommand{\topfraction}{0.95}
 \renewcommand{\bottomfraction}{0.9}
 \renewcommand{\textfraction}{0.05}
-\renewcommand{\floatpagefraction}{0.6}
+% A float page must be 80% full, so a small table cannot claim one and is
+% placed at the top or the bottom of a text page instead; the full-page
+% composites are taller than this and still get their own page.
+\renewcommand{\floatpagefraction}{0.8}
+\renewcommand{\dblfloatpagefraction}{0.8}
 %%%Author macros
 \def\tsc#1{\csdef{#1}{\textsc{\lowercase{#1}}\xspace}}
 \tsc{WGM}
@@ -3006,7 +3010,6 @@ $10^{-5}$ & 32   & 5.27e-06 & --   & 5.37e-01 & --   & 5.96e-03 & --   & 3.43e-0
 \end{tabular}
 \end{table}
 
-\FloatBarrier
 \subsection{One-dimension MHD Riemann Tests}
 \label{sec:riemann1d}
 \label{sec:MHD_1d}
@@ -3078,7 +3081,7 @@ Test & & $\rho$ & $u$ & $v$ & $w$ & $B_x$ & $B_y$ & $B_z$ & $p$ & $x_0$ & $t_{\m
 \vspace{2pt}
 \end{table}
 
-\begin{figure}[pos=htbp]
+\begin{figure}[pos=p]
     \centering
     \begin{minipage}{0.32\linewidth}
         \includegraphics[width=\linewidth]{figs/RP1_rho.png}
@@ -3138,7 +3141,7 @@ Test & & $\rho$ & $u$ & $v$ & $w$ & $B_x$ & $B_y$ & $B_z$ & $p$ & $x_0$ & $t_{\m
 \end{figure}
 \clearpage
 
-\begin{figure}[pos=htbp]
+\begin{figure}[pos=p]
     \centering
     \begin{minipage}{0.32\linewidth}
         \includegraphics[width=\linewidth]{figs/RP5_rho.png}
@@ -3213,7 +3216,6 @@ standard finite volume methods for ideal MHD and is found with the
 HLLEM~\cite{HLLEM}, Osher-type~\cite{DumbserToro} and Rusanov fluxes
 alike.
 
-\FloatBarrier
 \subsection{Smooth stationary MHD vortex}\label{sec:stationary_vortex}
 
 We now consider a stationary, isodensity variant of the vortex of Section~\ref{sec:accuracy},
@@ -3267,7 +3269,6 @@ level of round-off. The results are in good agreement with those of~\cite{Fambri
     \label{fig:vortex_lineout}
 \end{figure}
 
-\FloatBarrier
 \subsection{Ideal MHD rotor problem}
 \label{sec:rotor}
 
@@ -3334,7 +3335,6 @@ splitting parameters $\epsM$ (left) and $\epsB$ (right).}
 \end{figure}
 
 
-\FloatBarrier
 \subsection{Ideal Orszag–Tang vortex}
 \label{sec:ot}
 
@@ -3379,7 +3379,6 @@ $t=5/2\pi$ (from top to bottom).}
 \end{figure}
 
 
-\FloatBarrier
 \subsection{Ideal MHD blast wave problem}
 \label{sec:blast}
 
@@ -3447,7 +3446,6 @@ splitting parameters $\epsM$ (left) and $\epsB$ (right).}
 \label{fig:blast}
 \end{figure}
 
-\FloatBarrier
 \subsection{Field loop advection}
 \label{sec:fieldloop}
 
@@ -3507,7 +3505,6 @@ increasing loop amplitudes, from $A_0=10^{-3}$ (top) to $A_0=1$ (bottom).}
 \end{figure}
 
 
-\FloatBarrier
 \subsection{Magnetized Kelvin–Helmholtz instability}
 \label{sec:KH}
 The last test follows the low Mach number Kelvin--Helmholtz configuration
