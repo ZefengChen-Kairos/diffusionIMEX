@@ -3186,15 +3186,7 @@ exact levels.
 Compared with the standard IMEX scheme, the contact and rotational
 discontinuities are resolved over fewer cells, as a consequence of the
 anti-diffusive terms of the HLLEM flux~\eqref{eq:hllem} and of the
-reconstruction in the split characteristic variables. RP7 isolates the
-mechanism. Both parameters are close to one there, so the flux is handled
-almost entirely by the explicit solver: the Alfv\'en fields are present in the
-explicit spectrum,
-the anti-diffusion coefficients $\delta_k$ have them to act on, and the
-rotational discontinuity is carried by the upwind solver, which is what
-resolves it over the fewer cells seen in Fig.~\ref{fig:MHDRPs2}. Under the
-fixed choice $\epsM=\epsB\equiv0$ the magnetic flux is implicit and those
-fields leave no trace in the explicit spectrum at all.
+reconstruction in the split characteristic variables.
 For RP1 the computed solution displays the familiar compound wave, with an
 accompanying overshoot in density and pressure; this feature is shared by
 standard finite volume methods for ideal MHD and is found with the
