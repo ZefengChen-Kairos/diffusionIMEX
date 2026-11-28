@@ -177,7 +177,7 @@
 
 % Here goes the abstract
 \begin{abstract}
-We present an adaptive implicit--explicit (IMEX) finite volume scheme for the ideal magnetohydrodynamics equations. The flux is split into advective, acoustic and magnetic parts, and the fractions of the acoustic and magnetic parts treated explicitly are governed by two independent local parameters, $\epsM$ and $\epsB$, driven by the acoustic and the Alfv\'en Mach number. Each stiffness is therefore transferred to the implicit solver on its own: the channel that is not stiff is returned to an upwind Riemann solver, the explicit time step is freed from the sound-speed and from the Alfv\'en-speed constraint separately, and in the supersonic and super-Alfv\'enic regime the scheme reduces to a fully explicit Godunov-type method. The explicit flux is an HLLEM solver that resolves contact and rotational discontinuities sharply down to the stiff limit, combined with a third-order characteristic WENO reconstruction. On the implicit side an unstaggered potential-based constrained transport is written as a linear map of the momentum and embedded in the pressure operator, so that each stage solves for a magnetic predictor and then for the pressure without an outer iteration; pressure positivity is enforced by a nested Newton iteration. Numerical experiments from the near-incompressible to the supersonic regime confirm third-order accuracy, the asymptotic-preserving behaviour, positivity of density and pressure, and a divergence-free magnetic field.
+We present an adaptive implicit--explicit (IMEX) finite volume scheme for the ideal magnetohydrodynamics equations. The flux is split into advective, acoustic and magnetic parts, and the fractions of the acoustic and magnetic parts treated explicitly are governed by two independent local parameters, $\epsM$ and $\epsB$, driven by the acoustic and the Alfv\'en Mach number. Each stiffness is therefore transferred to the implicit solver on its own: the channel that is not stiff is returned to an upwind Riemann solver, the explicit time step is freed from the sound-speed and from the Alfv\'en-speed constraint separately, and in the supersonic and super-Alfv\'enic regime the scheme reduces to a fully explicit Godunov-type method. The explicit flux is an HLLEM solver that resolves contact and rotational discontinuities sharply down to the stiff limit, combined with a third-order characteristic WENO reconstruction. On the implicit side an unstaggered potential-based constrained transport is written as a linear map of the momentum and embedded in the pressure operator, so that each stage solves for a magnetic predictor and then for the pressure without an outer iteration; pressure positivity is enforced by a nested Newton iteration. Numerical experiments from the near-incompressible to the supersonic regime confirm third-order accuracy, the asymptotic-preserving behaviour, density and pressure that remain positive, and a divergence-free magnetic field.
 \end{abstract}
 
 % Use if graphical abstract is present
@@ -2968,10 +2968,7 @@ All simulations are run to $t_f=1$ on a sequence of uniformly refined meshes.
 The $L^2$ errors of $\rho$, $u$, $p$, $B_x$ and $A_z$ and the corresponding
 experimental orders of convergence (EOC) are collected in
 Table~\ref{tab:vortex_eoc_o3}. The design third order is attained for all
-variables and across all regimes considered, approached from below on the
-finest grids at $\rho_0=1$ and $\rho_0=10^{-1}$ and exceeded at the smallest
-background densities, where the coarsest grids do not yet resolve the
-perturbation.
+variables and across all regimes considered.
 
 
 \begin{table}[pos=htbp]
@@ -3630,14 +3627,10 @@ is the outer iteration between the magnetic field and the pressure.
 The scheme has been assessed on one- and two-dimensional benchmarks ranging from
 the near-incompressible regime to supersonic and strongly magnetised flows.
 Convergence studies on a travelling MHD vortex confirm the design third order
-for all variables, in the low-Mach and in the low-Alfv\'en limit alike; the
-measured orders approach three from below at unit background density and
-exceed it in the stiffest cases, where the coarse grids are still
-pre-asymptotic.
+for all variables, in the low-Mach and in the low-Alfv\'en limit alike.
 The time step is governed by the material velocity wherever the corresponding
 Mach number is small, independently for the two channels.
-Shock-dominated problems are computed without tuning of the parameters, and the
-magnetic field remains divergence-free to machine precision in the discrete
+The magnetic field remains divergence-free to machine precision in the discrete
 sense of Section~\ref{sec:CT}: relative to $\max\|\Bb\|/h$, the size of each
 term of the difference quotient, $\|\nabla_4\!\cdot\!\Bb\|_\infty$ stays at
 $2.4\times10^{-14}$ in the Kelvin--Helmholtz test. The identity
