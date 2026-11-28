@@ -3582,36 +3582,34 @@ stiffness mechanisms of compressible MHD are controlled by distinct
 dimensionless numbers, each is thereby transferred to the implicit solver
 independently of the other.
 
-The first contribution is the characteristic structure of this splitting. The
-Alfv\'en speeds follow from a quadratic in $\epsB$ alone and the magnetosonic
-speeds from a quartic in both parameters, with real roots at every value of the
-two parameters, which is what makes the explicit CFL condition and the
-wave-speed envelope of the Riemann solver well defined; for $\epsM>0$ the
-explicit sub-system is in addition strongly hyperbolic, and the resulting
-complete basis carries the characteristic reconstruction. Independently of
-that, and at every value of the parameters, an exact block decomposition
-confines the singular limits of the eigenvectors to sub-blocks treated in
-closed form, so that the Alfv\'en projection is available explicitly. It is
-this that makes a wave-resolving Riemann solver possible in the stiff limit,
-where the complete basis is lost and the explicit spectrum of the standard
-three-way splitting retains no trace of the rotational discontinuities.
-
-The second contribution concerns the implicit step. The kinetic and magnetic
-energies are linearised consistently with the partitioned IMEX Runge--Kutta
-scheme, and the unstaggered, potential-based constrained transport is written
-as a linear map of the momentum; both are embedded in the pressure operator, so
-that each stage solves for a magnetic predictor and then for the pressure
-without an outer iteration between the two. The total energy is conserved
-without a second pressure solve and the third order of the time integrator is
-retained. Pressure positivity is enforced by a nested Newton iteration on a
-second-order M-matrix operator, the fourth-order solution being recovered by
-defect correction.
+The contributions are twofold. The first is the characteristic structure of the
+splitting: the Alfv\'en speeds follow from a quadratic in $\epsB$ alone and the
+magnetosonic speeds from a quartic in both parameters, with real roots at every
+value of the two parameters, which makes the explicit CFL condition and the
+wave-speed envelope of the Riemann solver well defined, while for $\epsM>0$ the
+explicit sub-system is in addition strongly hyperbolic and its complete basis
+carries the characteristic reconstruction; independently of both, an exact
+block decomposition gives the Alfv\'en projection in closed form, which is what
+makes a wave-resolving Riemann solver possible in the stiff limit, where the
+complete basis is lost and the explicit spectrum of the standard three-way
+splitting retains no trace of the rotational discontinuities. The second
+concerns the implicit step: the kinetic and magnetic energies are linearised
+consistently with the partitioned IMEX Runge--Kutta scheme and the unstaggered,
+potential-based constrained transport is written as a linear map of the
+momentum, both embedded in the pressure operator, so that each stage solves for
+a magnetic predictor and then for the pressure without an outer iteration
+between the two, with the total energy conserved without a second pressure
+solve and the third order of the time integrator retained; pressure positivity
+is enforced by a nested Newton iteration on a second-order M-matrix operator,
+the fourth-order solution being recovered by defect correction.
 
 Numerical experiments from the near-incompressible regime to supersonic and
 strongly magnetised flows confirm the design third order for all variables, a
 time step governed by the material velocity wherever the corresponding Mach
 number is small, and a magnetic field that remains divergence-free to machine
-precision.
+precision. On the analytical side, the convergence of the defect correction and
+the stability of the scheme at large Alfv\'en CFL numbers are supported here by
+numerical evidence only.
 
 The argument advanced here, that independent stiffness mechanisms call for
 independent splitting parameters, is not specific to two: Hall MHD supplies a
