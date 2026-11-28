@@ -56,17 +56,10 @@
 % of a page ([t]), and for tables "[htbp]" is silently ignored. Give every
 % float its placement through the class key, e.g. \begin{figure}[pos=htbp];
 % full-page figures use [pos=p].
-\renewcommand{\topfraction}{0.9}
-\renewcommand{\bottomfraction}{0.8}
-\renewcommand{\textfraction}{0.1}
-\renewcommand{\floatpagefraction}{0.6}
-\renewcommand{\topfraction}{0.9}
+\renewcommand{\topfraction}{0.95}
 \renewcommand{\bottomfraction}{0.9}
 \renewcommand{\textfraction}{0.05}
-\renewcommand{\floatpagefraction}{0.75}
 \renewcommand{\floatpagefraction}{0.6}
-\renewcommand{\textfraction}{0.05}
-\renewcommand{\topfraction}{0.95}
 %%%Author macros
 \def\tsc#1{\csdef{#1}{\textsc{\lowercase{#1}}\xspace}}
 \tsc{WGM}
@@ -3013,6 +3006,7 @@ $10^{-5}$ & 32   & 5.27e-06 & --   & 5.37e-01 & --   & 5.96e-03 & --   & 3.43e-0
 \end{tabular}
 \end{table}
 
+\FloatBarrier
 \subsection{One-dimension MHD Riemann Tests}
 \label{sec:riemann1d}
 \label{sec:MHD_1d}
@@ -3219,6 +3213,7 @@ standard finite volume methods for ideal MHD and is found with the
 HLLEM~\cite{HLLEM}, Osher-type~\cite{DumbserToro} and Rusanov fluxes
 alike.
 
+\FloatBarrier
 \subsection{Smooth stationary MHD vortex}\label{sec:stationary_vortex}
 
 We now consider a stationary, isodensity variant of the vortex of Section~\ref{sec:accuracy},
@@ -3272,6 +3267,7 @@ level of round-off. The results are in good agreement with those of~\cite{Fambri
     \label{fig:vortex_lineout}
 \end{figure}
 
+\FloatBarrier
 \subsection{Ideal MHD rotor problem}
 \label{sec:rotor}
 
@@ -3338,6 +3334,7 @@ splitting parameters $\epsM$ (left) and $\epsB$ (right).}
 \end{figure}
 
 
+\FloatBarrier
 \subsection{Ideal Orszag–Tang vortex}
 \label{sec:ot}
 
@@ -3382,6 +3379,7 @@ $t=5/2\pi$ (from top to bottom).}
 \end{figure}
 
 
+\FloatBarrier
 \subsection{Ideal MHD blast wave problem}
 \label{sec:blast}
 
@@ -3449,6 +3447,7 @@ splitting parameters $\epsM$ (left) and $\epsB$ (right).}
 \label{fig:blast}
 \end{figure}
 
+\FloatBarrier
 \subsection{Field loop advection}
 \label{sec:fieldloop}
 
@@ -3508,6 +3507,7 @@ increasing loop amplitudes, from $A_0=10^{-3}$ (top) to $A_0=1$ (bottom).}
 \end{figure}
 
 
+\FloatBarrier
 \subsection{Magnetized Kelvin–Helmholtz instability}
 \label{sec:KH}
 The last test follows the low Mach number Kelvin--Helmholtz configuration
