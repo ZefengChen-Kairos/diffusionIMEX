@@ -3023,8 +3023,8 @@ that of a fully explicit discretisation---bounded by the fastest characteristic
 speed---by a factor rising to $86.5$ at $\rho_0=10^{-5}$, with the design order
 retained throughout; at $\rho_0\ge10^{-1}$ the flow is still transonic and
 there is nothing to gain. The gain is smaller than the four orders of magnitude
-reached in the Kelvin--Helmholtz test of Section~\ref{sec:KH} because this
-test is high-$\beta$ throughout:
+reached in the Kelvin--Helmholtz test of Section~\ref{sec:KH} because this test
+is high-$\beta$ throughout:
 $\epsB$ saturates in the annulus where the Alfv\'en speed is already a few
 times the flow speed, and that annulus, not the vortex core, sets
 $\max_\Omega|\tilde\lambda^{c}_{\max}|$. Pinning $\epsB$ to zero removes it and
@@ -3618,12 +3618,8 @@ in~\cite{BoscheriThomann2024}.
 
 The time step of the scheme is set by the material velocity, whereas a fully
 explicit discretisation is restricted by the fast magnetosonic speed. The
-largest ratio of the two attained over a run follows $\Delta t/\Delta
-t_{\mathrm{MHD}}=1.58/M_x$ to within one per cent across the three smallest
-values of $M_x$, so that the gain grows in inverse proportion to the acoustic
-Mach number and reaches $1.6\times10^{4}$ at $M_x=10^{-4}$. It decreases again
-in the course of a run as the instability amplifies the field, since $\epsB=1$
-keeps the Alfv\'en speed in the explicit sub-system.
+ratio of the two grows in inverse proportion to $M_x$ and reaches
+$1.6\times10^{4}$ at $M_x=10^{-4}$.
 
 The discrete divergence of the magnetic field, measured in the maximum norm at
 every time step, stays at $2.4\times10^{-14}$ relative to $\max\|\Bb\|/h$ in
@@ -3703,9 +3699,9 @@ The time step is governed by the material velocity wherever the corresponding
 Mach number is small, independently for the two channels: in the
 Kelvin--Helmholtz test the measured ratio to the magnetosonic step of a fully
 explicit discretisation grows in inverse proportion to $M_x$ and exceeds four
-orders of magnitude at $M_x=10^{-4}$. Where
-neither Mach number is small the gain disappears by construction, as in the
-blast wave, whose global step is set by the supersonic interior of the bubble.
+orders of magnitude at $M_x=10^{-4}$. Where neither Mach number is small the
+gain disappears by construction, as in the blast wave, whose global step is set
+by the supersonic interior of the bubble.
 The gain of the second parameter over a single one is likewise
 regime-dependent, and lies with the strongly magnetised rather than with the
 high-$\beta$ mixed regime.
