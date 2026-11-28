@@ -59,11 +59,7 @@
 \renewcommand{\topfraction}{0.95}
 \renewcommand{\bottomfraction}{0.9}
 \renewcommand{\textfraction}{0.05}
-% A float page must be 80% full, so a small table cannot claim one and is
-% placed at the top or the bottom of a text page instead; the full-page
-% composites are taller than this and still get their own page.
-\renewcommand{\floatpagefraction}{0.8}
-\renewcommand{\dblfloatpagefraction}{0.8}
+\renewcommand{\floatpagefraction}{0.6}
 %%%Author macros
 \def\tsc#1{\csdef{#1}{\textsc{\lowercase{#1}}\xspace}}
 \tsc{WGM}
@@ -3081,7 +3077,7 @@ Test & & $\rho$ & $u$ & $v$ & $w$ & $B_x$ & $B_y$ & $B_z$ & $p$ & $x_0$ & $t_{\m
 \vspace{2pt}
 \end{table}
 
-\begin{figure}[pos=p]
+\begin{figure}[pos=htbp]
     \centering
     \begin{minipage}{0.32\linewidth}
         \includegraphics[width=\linewidth]{figs/RP1_rho.png}
@@ -3141,7 +3137,7 @@ Test & & $\rho$ & $u$ & $v$ & $w$ & $B_x$ & $B_y$ & $B_z$ & $p$ & $x_0$ & $t_{\m
 \end{figure}
 \clearpage
 
-\begin{figure}[pos=p]
+\begin{figure}[pos=htbp]
     \centering
     \begin{minipage}{0.32\linewidth}
         \includegraphics[width=\linewidth]{figs/RP5_rho.png}
