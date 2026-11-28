@@ -177,50 +177,7 @@
 
 % Here goes the abstract
 \begin{abstract}
-We present an adaptive implicit--explicit (IMEX) finite volume scheme for the
-ideal magnetohydrodynamics (MHD) equations that adapts to the local Mach and
-Alfv\'en number regime. The flux is decomposed into advective,
-acoustic and magnetic parts, and the fractions of the acoustic and of the
-magnetic part that are treated explicitly are governed by two independent local
-parameters, $\epsM$ and $\epsB$, driven by the acoustic and the Alfv\'en Mach
-number respectively. Each stiffness is thus transferred to the implicit solver
-independently: the channel that is not stiff is returned to an upwind Riemann
-solver instead of being carried by the implicit operator, and the explicit time
-step is freed from the sound-speed and from the Alfv\'en-speed constraint
-separately, while in the supersonic and super-Alfv\'enic regime the scheme
-reduces to a fully explicit Godunov-type method. A characteristic analysis gives
-the Alfv\'en speeds from a quadratic in $\epsB$ alone and the magnetosonic speeds
-from a quartic in both parameters, and shows the explicit sub-system to have real eigenvalues at every value of
-the two parameters---which is what makes the explicit time step and the
-wave-speed envelope of the Riemann solver well defined---and a complete set of
-right eigenvectors whenever $\epsM>0$. The latter is what licenses the third-order characteristic WENO
-reconstruction with a monotonicity-preserving limiter used for the explicit
-terms, and it licenses only that, and not uniformly: the basis is evaluated
-with $\epsM$ bounded from below by $10^{-2}$, while the flux is not.
-Independently of it, and at every value of the parameters, an exact block
-decomposition of the split system confines the singular limits of its
-eigenvectors to low-dimensional sub-blocks: the Alfv\'en fields span a
-two-dimensional invariant subspace whose dual functionals annihilate every
-other wave family, so that their projection is available in closed form. On
-this rests an HLLEM Riemann solver that resolves the contact and the rotational
-discontinuities sharply even in the stiff limit, where the complete
-characteristic basis is lost. On
-the implicit side, the kinetic and magnetic energies are linearised consistently
-with the partitioned IMEX Runge--Kutta scheme and an unstaggered,
-potential-based constrained transport is written as a linear map of the
-momentum; both are embedded in the pressure operator, so that each stage
-solves for a magnetic predictor and then for the pressure, without an outer
-iteration between the two, with a magnetic field that is divergence-free to
-machine precision and with the total energy conserved without re-solving for
-the pressure. Pressure positivity is enforced by a nested Newton iteration on
-a second-order M-matrix operator, the fourth-order solution being recovered by
-defect correction. Numerical experiments on standard benchmarks, from the
-near-incompressible to the supersonic regime, confirm the design third order of
-the scheme---approached from below at unit background density and exceeded in
-the stiff regime---together with the asymptotic-preserving behaviour, a time
-step larger than the explicit one by four orders of magnitude at the lowest
-Mach number considered, positivity of density and pressure, and a magnetic
-field divergence-free to round-off.
+We present an adaptive implicit--explicit (IMEX) finite volume scheme for the ideal magnetohydrodynamics equations. The flux is split into advective, acoustic and magnetic parts, and the fractions of the acoustic and magnetic parts treated explicitly are governed by two independent local parameters, $\epsM$ and $\epsB$, driven by the acoustic and the Alfv\'en Mach number. Each stiffness is therefore transferred to the implicit solver on its own: the channel that is not stiff is returned to an upwind Riemann solver, the explicit time step is freed from the sound-speed and from the Alfv\'en-speed constraint separately, and in the supersonic and super-Alfv\'enic regime the scheme reduces to a fully explicit Godunov-type method. The explicit flux is an HLLEM solver that resolves contact and rotational discontinuities sharply down to the stiff limit, combined with a third-order characteristic WENO reconstruction. On the implicit side an unstaggered potential-based constrained transport is written as a linear map of the momentum and embedded in the pressure operator, so that each stage solves for a magnetic predictor and then for the pressure without an outer iteration; pressure positivity is enforced by a nested Newton iteration. Numerical experiments from the near-incompressible to the supersonic regime confirm third-order accuracy, the asymptotic-preserving behaviour, a time step four orders of magnitude larger than the explicit one at the lowest Mach number considered, positivity of density and pressure, and a divergence-free magnetic field.
 \end{abstract}
 
 % Use if graphical abstract is present
@@ -3829,7 +3786,7 @@ provable bound on the evolved cell averages.
 % Loading bibliography database
 \bibliographystyle{elsarticle-num}
 % Loading bibliography database
-\bibliography{cas-refs-capitalised}
+\bibliography{cas-refs}
 
 % Biography
 %\bio{}
