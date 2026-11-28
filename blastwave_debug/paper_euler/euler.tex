@@ -1,0 +1,2223 @@
+%% 
+%% Copyright 2019-2024 Elsevier Ltd
+%% 
+%% This file is part of the 'CAS Bundle'.
+%% --------------------------------------
+%% 
+%% It may be distributed under the conditions of the LaTeX Project Public
+%% License, either version 1.3c of this license or (at your option) any
+%% later version.  The latest version of this license is in
+%%    http://www.latex-project.org/lppl.txt
+%% and version 1.3c or later is part of all distributions of LaTeX
+%% version 1999/12/01 or later.
+%% 
+%% The list of all files belonging to the 'CAS Bundle' is
+%% given in the file `manifest.txt'.
+%% 
+%% Template article for cas-sc documentclass for 
+%% double column output.
+
+\documentclass[a4paper,fleqn]{cas-sc}
+
+% If the frontmatter runs over more than one page
+% use the longmktitle option.
+
+%\documentclass[a4paper,fleqn,longmktitle]{cas-sc}
+
+%\usepackage[numbers]{natbib}
+%\usepackage[authoryear]{natbib}
+\usepackage[numbers,square,sort&compress]{natbib}
+\usepackage{float} 
+%%%Author macros
+\def\tsc#1{\csdef{#1}{\textsc{\lowercase{#1}}\xspace}}
+\tsc{WGM}
+\tsc{QE}
+%%%
+
+% Uncomment and use as if needed
+%\newtheorem{theorem}{Theorem}
+%\newtheorem{lemma}[theorem]{Lemma}
+\newdefinition{remark}{Remark}
+%\newproof{pf}{Proof}
+%\newproof{pot}{Proof of Theorem \ref{thm}}
+
+\begin{document}
+\let\WriteBookmarks\relax
+\def\floatpagepagefraction{1}
+\def\textpagefraction{.001}
+
+% Short title
+\shorttitle{}    
+
+% Short author
+\shortauthors{}  
+
+% Main title of the paper
+\title [mode = title]{An Adaptive All-Mach-number IMEX Scheme for the Euler Equations Using a Mach-number dependent Toro–Vázquez-type Flux Vector Splitting}  
+
+% Title footnote mark
+% eg: \tnotemark[1]
+\tnotemark[1] 
+
+% Title footnote 1.
+% eg: \tnotetext[1]{Title footnote text}
+\tnotetext[1]{} 
+
+% First author
+%
+% Options: Use if required
+% eg: \author[1,3]{Author Name}[type=editor,
+%       style=chinese,
+%       auid=000,
+%       bioid=1,
+%       prefix=Sir,
+%       orcid=0000-0000-0000-0000,
+%       facebook=<facebook id>,
+%       twitter=<twitter id>,
+%       linkedin=<linkedin id>,
+%       gplus=<gplus id>]
+
+
+
+% URL of the first author
+% \ead[url]{}
+
+% Credit authorship
+% eg: \credit{Conceptualization of this study, Methodology, Software}
+% \credit{}
+
+% Address/affiliation
+\author[1]{Zefeng Chen}
+\cormark[1]
+\ead{zc378@cam.ac.uk}
+
+\author[1]{Stephen Millmore}
+\ead{stm31@cam.ac.uk}
+
+\author[1]{Riccardo Demattè}
+\ead{rd609@cam.ac.uk}
+
+\affiliation[1]{organization={Laboratory for Scientific Computing},
+            addressline={University of Cambridge}, 
+            city={Cambridge},
+            country={United Kingdom}}
+
+\cortext[1]{Corresponding author}
+% Here goes the abstract
+\begin{abstract}
+We present an adaptive implicit-explicit (IMEX) finite volume scheme for the 
+compressible Euler equations across all Mach number regimes. Following the 
+flux-splitting philosophy of Toro and Vázquez, the proposed method employs a 
+Mach-number dependent splitting in which a local parameter $\varepsilon$ decomposes 
+the physical flux into two components, one treated explicitly and the other 
+implicitly. The resulting scheme is referred to as the $\varepsilon$-IMEX scheme. 
+In low-Mach number regions, the pressure flux is assigned to the implicit 
+sub-system, so that the acoustic stiffness is removed and the explicit time step 
+is freed from the sound-speed constraint. In high-Mach number regions, where the 
+acoustic waves are not stiff, the pressure flux is returned to the explicit 
+sub-system: the scheme reduces to a fully explicit Godunov-type method, and shocks 
+are captured by an upwind Riemann solver rather than by the central discretisation 
+of the implicit pressure equation. A characteristic analysis shows that the 
+explicit sub-system is strictly hyperbolic for any $\varepsilon > 0$, so that a 
+single upwind flux of HLLEM type can be used across the whole transition between 
+the two regimes. Numerical experiments ranging from near-incompressible to strongly 
+supersonic flows demonstrate second-order accuracy, robustness, and sharp 
+resolution of shocks and contact discontinuities.
+\end{abstract}
+
+% Use if graphical abstract is present
+%\begin{graphicalabstract}
+%\includegraphics{}
+%\end{graphicalabstract}
+
+% Research highlights
+\begin{highlights}
+\item Mach-adaptive Toro–Vázquez splitting of the pressure flux between IMEX sub-systems
+\item Non-stiff high-Mach regions regain upwind shock capturing through an HLLEM flux
+\item Low-Mach regions keep implicit acoustics and a material-velocity time step
+\item The $\varepsilon$-split explicit sub-system is strictly hyperbolic for every $\varepsilon > 0$
+\end{highlights}
+
+
+% Keywords
+% Each keyword is seperated by \sep
+\begin{keywords}
+ \sep Semi-implicit conservative finite volume
+ \sep Toro--V\'{a}zquez flux splitting 
+ \sep All Mach number flow algorithm
+ \sep Mach-sensitive adaptive flux splitting
+\end{keywords}
+
+\maketitle
+
+% Main text
+
+\section{Introduction}\label{sec:intro}
+
+The compressible Navier--Stokes equations govern a broad class of flows 
+arising in aerospace engineering, astrophysics, and atmospheric science, 
+ranging from nearly incompressible convective motions to supersonic and 
+hypersonic regimes. Many of the most challenging applications---including low-Mach combustion with localised detonation fronts, stellar convection coupled to shock-driven outflows, and stratified atmospheres supporting both slow advective motions and fast acoustic or gravity waves---feature flow fields in which near-incompressible and strongly compressible regimes coexist within a single flow. 
+In the present work we focus on the inviscid limit, 
+i.e.\ the compressible Euler equations, which already contain the full 
+acoustic stiffness that motivates the implicit--explicit treatment 
+developed below. The design of a scheme that is efficient, accurate, and robust across 
+this entire range of Mach numbers has been a long-standing goal of 
+computational fluid dynamics, often referred to as a `holy grail' 
+of the field, and has driven extensive research over the past decades~\cite{BoscheriPareschi2021,BoscheriThomann2024,BoscarinoEtAl2018,
+BOSCHERI2020109486,ThomannEtAl_BN_AllMach,FVVEM}. The central 
+difficulty is that such a scheme must simultaneously meet two sets of 
+opposing requirements. On the one hand, in the low-Mach regime the flow 
+is nearly incompressible: pressure equilibrates rapidly, density 
+variations are small, and the governing system is dominated by an 
+elliptic pressure behaviour that calls for low numerical dissipation 
+and a time step unconstrained by the sound speed. On the other hand, 
+in the high-Mach regime the flow is strongly compressible, featuring 
+shocks and nonlinear wave interactions that demand a fully hyperbolic, 
+upwind-type discretisation with sufficient dissipation to capture 
+discontinuities without spurious oscillations. Reconciling these two 
+regimes within a single scheme gives rise to several intertwined 
+numerical difficulties: the recovery of the correct asymptotic accuracy 
+in the incompressible limit, the acoustic CFL stability restriction 
+that becomes prohibitive at low Mach numbers, and the control of 
+numerical dissipation across the entire Mach number range.
+
+Standard explicit finite volume methods based on Godunov-type Riemann 
+solvers are well established for compressible flow computations involving 
+shocks and discontinuities~\cite{Toro2009,LeVeque2002}. However, these 
+methods suffer from two fundamental difficulties in the low-Mach number 
+regime. Firstly, as shown by the asymptotic analyses of Guillard and 
+Viozat~\cite{GuillardViozat1999} and Dellacherie~\cite{Dellacherie2010}, 
+standard upwind schemes introduce excessive numerical dissipation in 
+the low-Mach limit, which prevents convergence to the correct 
+incompressible solution as $M \to 0$. This failure has a deeper origin 
+in the mathematical structure of the limit itself: rigorous analyses 
+of the compressible-to-incompressible transition~\cite{math1,math2,math3,math4,math5,math6,math7,math8} have shown that, for well-prepared 
+initial data, the compressible solution converges to its incompressible 
+counterpart as $M \to 0$, but the limit is singular---the system 
+changes from a fully hyperbolic one with finite wave speeds to a 
+hyperbolic--elliptic one in which the pressure satisfies an elliptic 
+constraint enforcing $\nabla \cdot \mathbf{u} = 0$ and propagates 
+instantaneously. Moreover, the incompressible limit coexists with an 
+acoustic limit, and it is precisely the inconsistent numerical 
+treatment of these two coexisting limits that lies at the root of 
+the failure of standard compressible solvers in the low-Mach 
+regime~\cite{Dellacherie2010,
+GuillardMurrone2004,GuillardNkonga2017}. A well-established 
+remedy is to rescale the dissipation term in the numerical flux 
+through preconditioning techniques~\cite{precon1,precon2,precon3,precon4}, restoring the correct asymptotic behaviour as 
+$M \to 0$. Additionally, however, the CFL stability condition still 
+imposes a time step dictated by the sound speed, which can be orders 
+of magnitude larger than the material velocity, resulting in an 
+$\mathcal{O}(1/M)$ computational overhead beyond what is necessary 
+to resolve the physically relevant material transport~\cite{klein1995}. 
+Preconditioning alone does not address this acoustic time-step 
+restriction, motivating the development of implicit or 
+implicit--explicit time-discretisation strategies discussed below.
+
+To overcome the stiffness associated with acoustic waves, the natural remedy is to treat the fast pressure dynamics implicitly. Fully 
+implicit shock-capturing methods~\cite{CasulliGreenspan1984,
+MunzEtAl2003} remove the acoustic CFL restriction entirely, but the 
+strong non-linearity of Riemann-solver-based discretisations makes the 
+resulting implicit systems difficult to construct and endows them 
+with convergence properties that are hard to control. A more 
+effective strategy, which has received considerable attention in 
+recent years, is offered by semi-implicit schemes built on a 
+flux-vector splitting framework: the governing equations are 
+decomposed into an explicit sub-system and an implicit sub-system. The implicit step then reduces to a scalar elliptic equation, the time step is 
+constrained only by the eigenvalues of the explicit sub-system, and no artificial 
+dissipation is required on the implicit side since stability is 
+ensured by the implicit discretisation itself. Several flux-splitting 
+strategies have been proposed in the literature, including the AUSM 
+family of Liou~\cite{LiouSteffen1993,Liou2006}, the 
+convective--pressure splitting of Zha and Bilgen~\cite{Zha--Bilgen}, 
+and the Toro--V\'{a}zquez splitting~\cite{TVSplit}. In the 
+present work we adopt the Toro--V\'{a}zquez decomposition, which has 
+emerged as a particularly convenient choice for semi-implicit 
+all-Mach finite volume solvers and has served as the basis for 
+several recent contributions, including those of Dumbser and 
+Casulli~\cite{DumbserCasulli2016}, Tavelli and 
+Dumbser~\cite{TavelliDumbser2017}, Boscheri and 
+Pareschi~\cite{BoscheriPareschi2021}, and Boscheri, Busto and 
+Dumbser~\cite{FVVEM}. A complementary line of work, pioneered by Degond and 
+Tang~\cite{DegondTang2011} and further developed by Cordier, Degond 
+and Kumbaro~\cite{CordierEtAl2012} and by Haack, Jin and 
+Liu~\cite{HaackEtAl2012}, introduces an ad-hoc parameter to control 
+the relative weight of the explicit and implicit treatments of the 
+stiff pressure term; the present work combines this parameter-based 
+idea with the Toro--V\'{a}zquez splitting framework above.
+
+
+
+A key feature of the existing Toro--V\'{a}zquez-based IMEX 
+schemes is that the explicit and implicit sub-systems coincide 
+exactly with the two halves of the Toro--V\'{a}zquez decomposition: 
+the advective flux is treated explicitly, while the entire pressure 
+flux is treated implicitly. This identification is well suited to 
+the low-Mach regime, where the pressure dynamics is genuinely stiff 
+and benefits from an implicit treatment. In high-Mach regions, 
+however, the same rigid assignment has further implications. 
+Firstly, even in high-Mach number regions where explicit treatment 
+would be both natural and accurate, the pressure dynamics is 
+handled by the implicit solver, which relies on central-type 
+stencils rather than the upwind shock-capturing discretisations 
+best suited to strong nonlinear compressive effects, unless 
+additional Rusanov-type dissipation is explicitly 
+introduced~\cite{DumbserCasulli2016}. Additionally, with the entire 
+pressure flux assigned to the implicit side, the explicit convective 
+sub-system loses its spectral separation: the eigenvalues of the 
+corresponding flux Jacobian collapse to a single value---the 
+material velocity---and the Jacobian no longer admits a complete 
+set of linearly independent eigenvectors, leaving the convective 
+sub-system only weakly hyperbolic. This lack of a complete 
+characteristic decomposition precludes the use of 
+eigenstructure-based Riemann solvers such as Roe~\cite{Roe1981}, 
+HLLEM~\cite{Einfeldt1988,Einfeldt1991,HLLEM}, or 
+Osher~\cite{OsherSolomon1982}, whose construction relies not only 
+on characteristic speeds but also on the associated left and right 
+eigenvectors for wave projection. The explicit solver must therefore 
+fall back on scalar-dissipation fluxes such as the Rusanov 
+scheme~\cite{Rusanov1962}, in which dissipation is applied 
+uniformly across all wave families.
+
+In the present work we depart from this rigid identification: while 
+we retain the Toro--V\'{a}zquez decomposition as the underlying 
+flux-splitting structure, an adaptive parameter redistributes part 
+of the pressure flux to the explicit sub-system according to the 
+local Mach number, so that the explicit and implicit sub-systems no 
+longer coincide with the two halves of the Toro--V\'{a}zquez 
+splitting but recover them as limiting cases: the fully implicit 
+Toro--V\'{a}zquez treatment of Dumbser and 
+Casulli~\cite{DumbserCasulli2016} and Boscheri et 
+al.~\cite{BoscheriPareschi2021} in the low-Mach limit, and a fully 
+explicit Godunov-type discretisation of the Euler equations in the 
+high-Mach limit.
+
+The idea of letting the splitting respond to the Mach number 
+has been explored in a series of works by Iampietro and 
+collaborators. An initial contribution~\cite{IampietroEtAl2018b} introduced a time-dependent parameter that continuously interpolates between a convective and an acoustic sub-system of Zha--Bilgen type~\cite{Zha--Bilgen}, with both sub-systems treated explicitly; the main effect of this splitting was to mitigate the excessive low-Mach numerical diffusion through an anti-diffusive correction applied to the acoustic pressure flux. A companion paper~\cite{IampietroEtAl2018} extended this framework to a one-dimensional IMEX scheme by treating the acoustic sub-system implicitly through a Suliciu-type relaxation formulation~\cite{SULICIU1998921}. By introducing a relaxed pressure and rewriting the acoustic step in terms of its strong Riemann invariants, the resulting implicit solve reduces to simple bidiagonal systems that can be inverted analytically. A later contribution~\cite{IampietroEtAl2020} revisited the same Mach-sensitive splitting within a fully explicit self-adaptive flux-vector-splitting framework. Rather than relaxing the acoustic CFL restriction, its primary objective was to reduce low-Mach numerical diffusion and to improve the preservation of stationary incompressible states by introducing dedicated corrections to the acoustic pressure flux, acting on both the momentum and energy components. 
+The present work shares the overall philosophy of a Mach-sensitive 
+splitting, but adopts the Toro--V\'{a}zquez 
+decomposition~\cite{TVSplit} rather than the Zha--Bilgen-type 
+decomposition used throughout 
+\cite{IampietroEtAl2018, IampietroEtAl2018b, IampietroEtAl2020}, 
+placing the scheme within the semi-implicit Toro–Vázquez family discussed 
+above. Compared with the one-dimensional relaxation-based inversion 
+of~\cite{IampietroEtAl2018}, the implicit step is a scalar elliptic 
+equation that extends naturally to multiple dimensions on 
+Cartesian grids; compared with the explicit 
+formulation~\cite{IampietroEtAl2020},  whose time step is still constrained by the acoustic CFL condition, the time step is governed 
+by the convective eigenvalues, which reduce 
+to the material velocity in the low-Mach limit. 
+
+Concretely, we define a splitting parameter at each cell interface 
+that tends to unity in supersonic regions and to zero in the 
+low-Mach limit, with a smooth monotone transition in between. In the low-Mach regime, 
+nearly all of the pressure flux is delegated to the implicit 
+solver, and the explicit time step is constrained only by the 
+material velocity. In the high-Mach regime, the 
+full physical flux is retained in the explicit sub-system, and the 
+scheme reduces to a standard fully explicit Godunov method with 
+complete upwind dissipation for shock capturing. A crucial 
+consequence of this adaptive splitting is the restoration of the 
+spectral separation in the explicit convective sub-system: for 
+any positive value of the splitting parameter, the corresponding 
+flux Jacobian admits real, distinct eigenvalues and a complete 
+set of linearly independent eigenvectors, so that the explicit 
+sub-system becomes strictly hyperbolic and the wave 
+families---acoustic waves, contact discontinuities, and shear 
+waves---are individually resolved in the eigenstructure. This 
+restored characteristic decomposition enables the use of 
+eigenstructure-based Riemann solvers, whose construction relies 
+not only on characteristic speeds but also on the associated 
+left and right eigenvectors for wave projection. In particular, 
+we adopt the HLLEM flux~\cite{Einfeldt1988,Einfeldt1991,HLLEM}: 
+starting from the robustness of the HLL framework, HLLEM 
+introduces an anti-diffusive correction in the intermediate 
+linearly degenerate fields, thereby reducing the smearing of 
+contact and shear discontinuities relative to scalar-dissipation 
+fluxes such as the Rusanov scheme employed in existing IMEX 
+schemes~\cite{BoscheriPareschi2021, FVVEM}. The scheme is validated on a range of one- and 
+two-dimensional benchmarks, from low-Mach vortical flows to 
+strong shock interactions.
+
+
+The remainder of this paper is organised as follows. Section~\ref{sec:model} presents the Euler equations and the adaptive flux splitting, including a characteristic analysis of the split system. Section~\ref{sec:scheme} describes the numerical method: the IMEX Runge--Kutta time integration, the HLLEM flux, the elliptic pressure equation, and the energy update strategy. Section~\ref{sec:results} presents numerical results for a comprehensive set of one- and two-dimensional test problems spanning the full range of Mach numbers. Conclusions are drawn in Section~\ref{sec:conclusions}.
+
+
+
+
+\section{Governing equations}
+\label{sec:model}
+
+In conservative form, the Euler equations are obtained from the compressible Navier–Stokes system by neglecting viscous stresses and heat conduction. This inviscid model is adopted here to isolate the design of the Mach-adaptive flux splitting.
+
+\begin{equation}
+\begin{cases}
+\dfrac{\partial \rho}{\partial t} + \nabla \cdot (\rho \mathbf{u}) = 0, \\[6pt]
+\dfrac{\partial \rho \mathbf{u}}{\partial t} + \nabla \cdot (\rho \mathbf{u} \otimes \mathbf{u} + p\mathbf{I}) = \mathbf{0}, \\[6pt]
+\dfrac{\partial E}{\partial t} + \nabla \cdot ((E+p)\mathbf{u}) = 0.
+\end{cases}
+\end{equation}
+The first equation enforces mass conservation, the second governs momentum (one equation per spatial direction), and the last accounts for the conservation of total energy. Here $\rho$ denotes the fluid density, $\mathbf{u} = (u,v)^\mathsf{T}$ is the velocity vector, $p$ is the thermodynamic pressure and $E$ is the total energy per unit volume, defined as
+\begin{equation}\label{eq:total_energy}
+    E = \frac{1}{2}\rho |\mathbf{u}|^2 + \rho e,
+\end{equation}
+with $e$ being the specific internal energy.
+
+An equation of state of the form $p = p(\rho, e)$ is needed to close the system. While the numerical framework developed in this work does not rely on any particular thermodynamic model, all computations presented herein adopt the ideal gas law
+\begin{equation}\label{eq:eos}
+    p = \rho(\gamma - 1)e,
+\end{equation}
+where $\gamma = c_p/c_v > 1$ is the ratio of specific heats. A notable consequence of \eqref{eq:eos} is that the pressure depends linearly on the internal energy.
+
+Letting $\mathbf{U} = (\rho, \rho\mathbf{u},E)$ denote the vector of conserved quantities, the two-dimensional Euler system can then be written in compact form as 
+\begin{equation}
+    \partial_t \mathbf{U} + \nabla \cdot \mathscr{F}(\mathbf{U}) = \mathbf{0},
+\end{equation}
+where $\mathscr{F}(\mathbf{U}) = (\mathbf{F}(\mathbf{U}),\mathbf{G}(\mathbf{U}) )$ represents the nonlinear flux tensor, with
+\begin{equation}
+    \mathbf{F}(\mathbf{U}) = 
+\begin{bmatrix}
+\rho u \\
+\rho u^2 + p \\
+\rho u v \\
+u(E+p)
+\end{bmatrix}, \quad
+\mathbf{G}(\mathbf{U}) = 
+\begin{bmatrix}
+\rho v \\
+\rho u v \\
+\rho v^2 + p \\
+v(E+p)
+\end{bmatrix}.
+\end{equation}
+
+
+Under the ideal gas assumption, the adiabatic sound speed takes the familiar form
+\begin{equation}\label{eq:sound_speed}
+    a = \sqrt{\frac{\gamma p}{\rho}},
+\end{equation}
+which characterises the propagation speed of small-amplitude acoustic disturbances relative to the fluid.
+
+Restricting attention to a one-dimensional setting in the $x$-direction, the system reads
+\begin{equation}\label{eq:euler_1d}
+    \frac{\partial}{\partial t}
+    \begin{bmatrix}
+        \rho \\ \rho u  \\ E
+    \end{bmatrix}
+    + \frac{\partial}{\partial x}
+    \begin{bmatrix}
+        \rho u \\
+        \rho u^2 + p \\
+        u(E + p)
+    \end{bmatrix}
+    = 0.
+\end{equation}
+
+
+
+The flux Jacobian $\mathbf{A} = \partial \mathbf{F}/\partial \mathbf{U}$ of system \eqref{eq:euler_1d} possesses three real eigenvalues:
+\begin{equation}\label{eq:eigenvalues}
+    \lambda_1 = u - a, \qquad \lambda_{2} = u, \qquad \lambda_3 = u + a.
+\end{equation}
+The outermost pair $\lambda_{1,3} = u \mp a$ corresponds to left- and 
+right-moving acoustic waves, whose characteristic fields are genuinely 
+nonlinear and may therefore steepen into shocks or spread into rarefaction 
+fans. The intermediate eigenvalue $\lambda_{2} = u$ governs the transport 
+of entropy and is linearly degenerate, giving rise to a contact 
+discontinuity that propagates at the local fluid velocity.
+
+A full treatment of this wave structure lies beyond the scope of the 
+present work. It would involve, among other things, the admissibility 
+of weak solutions through the Lax entropy condition, the jump relations 
+imposed by Rankine--Hugoniot across shocks, and the use of integral 
+curves and Riemann invariants to describe each characteristic family. 
+These themes are now standard material in the literature on hyperbolic 
+conservation laws; the monographs of Toro~\cite{Toro2009} and 
+Quartapelle~\cite{Quartapelle} provide systematic accounts, while 
+Landau and Lifshitz~\cite{LandauLifshitz} and the lecture notes of 
+LeVeque~\cite{LeVeque} offer complementary perspectives.
+
+The Mach number, defined as
+\begin{equation}\label{eq:mach}
+    M = \frac{|\mathbf{u}|}{a},
+\end{equation}
+quantifies the ratio of the flow speed to the acoustic wave speed and 
+plays a central role in the design of the adaptive splitting strategy 
+presented in the next section. When $M \ll 1$, the spectral radius of 
+the flux Jacobian is set by the acoustic speed $a$, while the physically 
+relevant material transport occurs at the much smaller scale 
+$|\mathbf{u}| = M a$. The resulting ratio 
+$\max|\lambda|/|\mathbf{u}| \sim 1/M \gg 1$ implies that the explicit 
+CFL condition $\Delta t \leq \Delta x / \max|\lambda|$ forces a time 
+step a factor of $M$ smaller than what would be needed to resolve 
+material transport alone, producing the $\mathcal{O}(1/M)$ computational 
+overhead~\cite{klein1995} that constitutes the central source of 
+acoustic stiffness in explicit time integration.
+
+
+
+\subsection{Toro--V\'{a}zquez flux splitting}
+\label{sec:TV}
+
+The numerical method developed in this work is built upon the flux vector splitting of Toro and V\'{a}zquez-Cend\'{o}n~\cite{TVSplit}, in which the physical flux of the one-dimensional Euler system~\eqref{eq:euler_1d} is decomposed into a convective part and a pressure part,
+\begin{equation}
+\mathbf{F}(\mathbf{U}) = \mathbf{F}^{c}(\mathbf{U}) + \mathbf{F}^{p}(\mathbf{U}),
+\label{eq:TVsplit}
+\end{equation}
+with
+\begin{equation}
+\mathbf{F}^{c}(\mathbf{U}) =
+\begin{bmatrix} \rho u \\ \rho u^{2} \\ k\, u \end{bmatrix},
+\qquad
+\mathbf{F}^{p}(\mathbf{U}) =
+\begin{bmatrix} 0 \\ p \\ \rho h\, u \end{bmatrix},
+\label{eq:TVfluxes}
+\end{equation}
+where $k = \tfrac{1}{2}\rho u^{2}$ is the kinetic energy density and $h = e + p/\rho$ the specific enthalpy. The energy components satisfy $k u + \rho h u = u(E+p)$, recovering the full energy flux. The two resulting sub-systems are referred to as the advection and pressure sub-systems.
+
+\paragraph{Advection sub-system.}
+The convective flux $\mathbf{F}^{c}$ has eigenvalues
+\begin{equation}
+\lambda^{c}_{1} = 0, \qquad \lambda^{c}_{2,3} = u,
+\label{eq:advection_eigs}
+\end{equation}
+with $u$ of algebraic multiplicity two but geometric multiplicity one: the advection sub-system is therefore only \emph{weakly hyperbolic}. Its eigenstructure contains no trace of the acoustic waves $u \pm a$, so any approximate Riemann solver applied to it cannot separate the acoustic from the contact/entropy characteristic fields.
+
+\paragraph{Pressure sub-system.}
+The pressure flux $\mathbf{F}^{p}$ carries the eigenvalues
+\begin{equation}
+\lambda^{p}_{1} = \tfrac{1}{2}\!\left(u - \sqrt{u^{2}+4a^{2}}\right), \qquad
+\lambda^{p}_{2} = 0, \qquad
+\lambda^{p}_{3} = \tfrac{1}{2}\!\left(u + \sqrt{u^{2}+4a^{2}}\right).
+\label{eq:pressure_eigs}
+\end{equation}
+In an implicit--explicit setting this sub-system is the natural candidate for implicit treatment, thereby removing the acoustic stiffness from the explicit time-step constraint.
+
+\subsection{$\varepsilon$-Split form of the Euler system}
+The Toro--V\'{a}zquez flux splitting is effective for fully explicit schemes, where each sub-system receives an appropriate numerical flux. Within an IMEX framework, however, with the advection sub-system treated explicitly and the pressure sub-system treated implicitly, the acoustic waves are removed from the explicit sub-system everywhere, including high-Mach regions where they are not stiff. There, the pressure dynamics, and hence the shocks, are handled by the central discretisation of the implicit pressure equation rather than by an upwind Riemann solver, while the explicit Riemann solver only sees the eigenvalues $\{0,\, u,\, u\}$ of the weakly hyperbolic advection sub-system, which provide no spectral separation between distinct wave families.
+
+The adaptive splitting parameter $\varepsilon$ introduced in this section returns the pressure flux to the explicit sub-system in a Mach-number dependent fashion: in high-Mach regions the acoustic waves, and with them the shocks, are treated by the upwind explicit solver, while in low-Mach regions the pressure flux remains in the implicit sub-system, which removes the acoustic stiffness. To this end, the physical flux is decomposed as
+\begin{equation}
+    \mathbf{F}(\mathbf{U}) = \tilde{\mathbf{F}}^{c}(\mathbf{U}) + \tilde{\mathbf{F}}^{p}(\mathbf{U}),
+\end{equation}
+where the modified convective flux $\tilde{\mathbf{F}}^{c}$ and the modified pressure flux $\tilde{\mathbf{F}}^{p}$ are defined as
+\begin{equation}
+    \label{equ:new_split}
+    \begin{aligned}
+    & \tilde{\mathbf{F}}^c = \mathbf{F}^c(\mathbf{U}) + \varepsilon \mathbf{F}^p(\mathbf{U}) = 
+    \begin{bmatrix}
+      \rho u  \\
+      \rho u^2 + \varepsilon p \\
+      k u + \varepsilon \rho h u
+    \end{bmatrix},
+    \\[6pt]
+    & \tilde{\mathbf{F}}^p = (1 - \varepsilon) \mathbf{F}^p(\mathbf{U}) = 
+    \begin{bmatrix}
+      0  \\
+      (1 - \varepsilon) p \\
+      (1 - \varepsilon) \rho h u
+    \end{bmatrix},
+    \end{aligned}
+\end{equation}
+where $k = \frac{1}{2}\rho u^2$ is the kinetic energy and $h = e + p/\rho$ is the specific enthalpy. The splitting parameter $\varepsilon$ is defined locally and adapts to the flow conditions as described in Section~\ref{sec:eps_strategy}.
+
+\paragraph{Advection sub-system.}
+The advection sub-system is
+\begin{equation}\label{eq:Newadv_sys}
+    \frac{\partial \mathbf{U}}{\partial t} + \frac{\partial \tilde{\mathbf{F}}^{c}(\mathbf{U})}{\partial x} = 0.
+\end{equation}
+
+To find the eigenvalues of the modified convective sub-system, we compute the Jacobian matrix $\tilde{\mathbf{A}} = \partial \tilde{\mathbf{F}}^c / \partial \mathbf{U}$. Let $m = \rho u$. Substituting the equation of state~\eqref{eq:eos}:
+\begin{align}
+\widetilde{F}^c_{1} &= m, \\[6pt]
+\widetilde{F}^c_{2} &= \frac{m^{2}}{\rho}\!\left[1-\frac{\varepsilon(\gamma-1)}{2}\right] + \varepsilon(\gamma-1)\,E, \label{eq:F2}\\[6pt]
+\widetilde{F}^c_{3} &= \frac{m^{3}}{2\rho^{2}}(1-\varepsilon\gamma) + \frac{\varepsilon\gamma\,m\,E}{\rho}. \label{eq:F3}
+\end{align}
+
+Differentiating with respect to the conservative variables $(\rho, m, E)^T$, the assembled Jacobian reads
+\begin{equation}\label{eq:jac}
+\tilde{\mathbf{A}} =
+\begin{bmatrix}
+0
+  & 1
+  & 0 \\[8pt]
+-\!\left[1-\dfrac{\varepsilon(\gamma-1)}{2}\right]u^{2}
+  & \bigl[2-\varepsilon(\gamma-1)\bigr]\,u
+  & \varepsilon(\gamma-1) \\[10pt]
+-(1-\varepsilon\gamma)\,u^{3}-\varepsilon\gamma\,u\,\dfrac{E}{\rho}
+  & \dfrac{3(1-\varepsilon\gamma)}{2}\,u^{2}+\varepsilon\gamma\,\dfrac{E}{\rho}
+  & \varepsilon\gamma\,u
+\end{bmatrix}.
+\end{equation}
+
+The characteristic polynomial factorises as
+\begin{equation}
+\det(\lambda I - \tilde{\mathbf{A}})
+= (\lambda - u)\!\left(\lambda^2 - u(1+\varepsilon)\lambda + C\right),
+\end{equation}
+where $C = \varepsilon u^2 + \frac{\varepsilon^2 \gamma (\gamma - 1)}{2}\left(u^2 - \frac{2E}{\rho}\right)$, yielding the eigenvalues
+\begin{equation}\label{eq:eigenvalues_split}
+\tilde{\lambda}^c_1 = u,
+\qquad
+\tilde{\lambda}^c_{\pm} = \frac{u(1+\varepsilon) \pm \Delta}{2},
+\end{equation}
+with $\Delta = \sqrt{u^2(1-\varepsilon)^2 + 4\varepsilon^2 a^2}$ and $a = \sqrt{\gamma p / \rho}$ the sound speed.
+
+\begin{itemize}
+\item \textbf{As $\varepsilon \rightarrow 0$:}
+\begin{equation}
+    \tilde{\lambda}_{\pm} \;\longrightarrow\; \frac{u \pm |u|}{2},
+\end{equation}
+so that $\lambda \in \{u, u, 0\}$ for $u > 0$ and $\lambda \in \{u, 0, u\}$ for $u < 0$. The system becomes weakly hyperbolic in this limit.
+
+\item \textbf{As $\varepsilon \rightarrow 1$:}
+\begin{equation}
+    \tilde{\lambda}_{\pm} \;\longrightarrow\; u \pm a.
+\end{equation}
+The system reduces to the classical Euler equations with the standard acoustic eigenvalues.
+\end{itemize}
+
+Therefore, for $\varepsilon \in (0,1]$, the $\varepsilon$-splitting retains three distinct eigenvalues, preserving a non-degenerate characteristic structure in the explicit sub-system. This enables the direct use of complete eigenvalue-based approximate Riemann solvers, such as HLLEM or Roe, to resolve all characteristic fields.
+
+\paragraph{Right eigenvectors.}
+Since the first row of $\tilde{\mathbf{A}}$ is $[0,\,1,\,0]$, the eigenvector relation $\tilde{\mathbf{A}} r = \lambda r$ implies $r_2 = \lambda r_1$. Choosing the normalisation $r_1 = 1$, the eigenvectors take the form
+\begin{equation}
+r(\lambda) =
+\begin{bmatrix}
+1 \\
+\lambda \\
+\kappa(\lambda)
+\end{bmatrix},
+\end{equation}
+where $\kappa(\lambda)$ is determined from the third row of the eigenvector equation.
+
+For the contact wave $\lambda_1 = u$:
+\begin{equation}\label{eq:eigvec_contact}
+r_1 =
+\begin{bmatrix}
+1 \\
+u \\
+\frac{1}{2}u^2
+\end{bmatrix}.
+\end{equation}
+
+For the acoustic waves $\lambda_{\pm}$:
+\begin{equation}\label{eq:eigvec_acoustic}
+r_{\pm} =
+\begin{bmatrix}
+1 \\
+\lambda_{\pm} \\
+\kappa_{\pm}
+\end{bmatrix},
+\qquad
+\kappa_{\pm}
+=
+\frac{
+2\varepsilon^2 a^2 + u^2\left(2 - \varepsilon(\gamma+1)\right)
++ u(\varepsilon\gamma - 1)\left(u(1+\varepsilon)\pm \Delta\right)
+}{
+2\varepsilon(\gamma - 1)
+}.
+\end{equation}
+
+\paragraph{Pressure sub-system.}
+The pressure sub-system governs the implicit part of the splitting:
+\begin{equation}\label{eq:pressure_sys}
+    \frac{\partial \mathbf{U}}{\partial t} + \frac{\partial \tilde{\mathbf{F}}^{p}(\mathbf{U})}{\partial x} = 0.
+\end{equation}
+Its eigenvalues are
+\begin{equation}\label{eq:Newprs_eig}
+  \tilde{\lambda}^p_{1} = \frac{1}{2}(1-\varepsilon)\!\left(u - \sqrt{u^2 + 4a^2}\right), \qquad
+  \tilde{\lambda}^p_{2} = 0, \qquad
+  \tilde{\lambda}^p_{3} = \frac{1}{2}(1-\varepsilon)\!\left(u + \sqrt{u^2 + 4a^2}\right).
+\end{equation}
+
+
+
+%=====================================================================
+\section{Semi-implicit numerical scheme}
+\label{sec:scheme}
+%=====================================================================
+
+This section presents the semi-implicit numerical method proposed in this work. We begin by establishing the computational framework and notation, followed by the explicit treatment of the advective sub-system and the implicit solution of the pressure sub-system.
+
+We restrict our presentation to two spatial dimensions on a uniform Cartesian mesh; the extension to three dimensions is straightforward. The computational domain $\Omega = [x_{\min}, x_{\max}] \times [y_{\min}, y_{\max}]$ is partitioned into $N_x \times N_y$ rectangular control volumes with uniform spacing
+\begin{equation}\label{eq:mesh}
+    \Delta x = \frac{x_{\max} - x_{\min}}{N_x}, \qquad
+    \Delta y = \frac{y_{\max} - y_{\min}}{N_y}.
+\end{equation}
+A control volume is indexed by the pair $(i,j)$, with its centre located at $\mathbf{x}_{i,j} = (x_i, y_j)$. The midpoints of the cell interfaces in the $x$- and $y$-directions are
+\begin{equation}\label{eq:face_centres}
+    \mathbf{x}_{i+\frac{1}{2},j} = \left(\frac{x_i + x_{i+1}}{2},\; y_j\right), \qquad
+    \mathbf{x}_{i,j+\frac{1}{2}} = \left(x_i,\; \frac{y_j + y_{j+1}}{2}\right).
+\end{equation}
+Throughout this paper, superscripts denote discrete time levels and subscripts identify spatial locations. A collocated variable arrangement is adopted: all conservative quantities are stored at cell centres.
+
+The time interval $T = [0; t_{out}]$ is discretised by time steps $\Delta t = t^{n+1} - t^n$ which are always subject to a CFL-type stability condition that is only based on the characteristic speeds of the convective sub-system~\eqref{eq:Newadv_sys}. Thus, with $|\tilde{\lambda}^c|^n$ denoting the maximum eigenvalue of the convective sub-system~\eqref{eq:eigenvalues_split} at the time level $t^n$, the CFL condition is given by
+\begin{equation}
+\label{eq:cfl}
+\Delta t \leq \mathrm{CFL}\, \frac{\min(\Delta x, \Delta y)}{\max\limits_{\Omega} |\tilde{\lambda}^c|^n}.
+\end{equation}
+
+The CFL condition~\eqref{eq:cfl} is based on the $\varepsilon$-split convective 
+eigenvalues rather than the full Euler spectrum. In the low-Mach regime, 
+$\varepsilon \to 0$ in \eqref{eq:eigenvalues_split} yields 
+$|\tilde{\lambda}^c_{\max}| \to |\mathbf{u}|$, so that the time step is governed 
+by the material velocity rather than the sound speed. In the high-Mach regime, 
+$\varepsilon \to 1$ and the full Euler spectrum $\{u, u\pm a\}$ is recovered.
+
+\subsection{Adaptive $\varepsilon$-splitting strategy}\label{sec:eps_strategy}
+
+The splitting parameter $\varepsilon$ controls the partition of the physical flux between the explicit and implicit sub-systems, and its value should reflect the local flow regime. We define $\varepsilon$ from the local Mach number~\eqref{eq:mach}, built on the total flow speed $|\mathbf{u}|$, which characterises the compressibility of the flow.
+Following~\cite{NewAP}, for each cell $(i,j)$, we define the switching function as:
+
+
+\begin{equation}\label{eq:eps_mach}
+    s_{i,j}(M_{i,j}) = \begin{cases}
+1 - M_{i,j}^{\alpha}, & 0 < M_{i,j} \le M_0, \\[4pt]
+\exp\!\left(1 - \dfrac{1}{1 - \left(\frac{M_{i,j} - M_0}{M_1 - M_0}\right)^{2}}\right)\left[(1 - M_0^{\alpha}) - (1 - M_1)^{\alpha}\right] + (1 - M_1)^{\alpha}, & M_0 < M_{i,j} < M_1, \\[4pt]
+(1 - M_{i,j})^{\alpha}, & M_1 \le M_{i,j} \le 1, \\[4pt]
+0,&  M_{i,j} > 1
+\end{cases}
+\end{equation}
+where $M_0$, $M_1$, and $\alpha$ are positive constants taken to be $M_0 = 0.15$, $M_1 = 0.4$, and $\alpha = 14$. The splitting parameter is then defined as
+
+\begin{equation}
+    \varepsilon_{i,j} = 1 - s_{i,j}(M_{i,j}).
+\end{equation}
+
+
+
+By construction, $\varepsilon_{i,j} \in (0, 1]$ wherever $M_{i,j} > 0$, 
+with $\varepsilon \to 0^+$ as $M \to 0$ (low-Mach limit, where nearly 
+the entire pressure flux is delegated to the implicit solver) and 
+$\varepsilon = 1$ for $M \geq 1$ (supersonic regime, where the scheme 
+reduces to a fully explicit Godunov method), with a smooth monotone 
+transition in between. The strict positivity $\varepsilon > 0$ ensures 
+the strong hyperbolicity of the explicit sub-system.
+Because $M$ is built on the total flow speed, $\varepsilon$ measures the
+compressibility of the flow itself and is a smooth function of position: in a
+rotating flow such as a vortex it has no spurious minima along the lines where
+a single velocity component vanishes while $|\mathbf{u}|$ does not. The
+regularity of the splitting field carries over to the coefficients of the
+pressure operator.
+% The cell-centered splitting parameter is obtained by clamping to the interval $[\varepsilon_{\min},\varepsilon_{\max}]$:
+% \begin{equation}\label{eq:eps_clamp}
+%     \varepsilon_{i,j} = \min\!\left(\varepsilon_{\max},\; \max\!\left(\varepsilon_{\min},\; r_{i,j} \right)\right),
+% \end{equation}
+% where $\varepsilon_{\min} = 1e-2$ and $\varepsilon_{\max} = 1$ are used throughout this work. The lower bound $\varepsilon_{\min}$ prevents complete degeneracy of the explicit eigenstructure and maintains strict hyperbolicity in practice, while $\varepsilon_{\max} = 1$ recovers the fully explicit scheme.
+Since the numerical flux is evaluated at cell interfaces, the interface splitting parameters are defined as
+\begin{equation}\label{eq:eps_face}
+    \varepsilon^{x}_{i+\frac{1}{2},j} = \max\!\left(\varepsilon_{i,j},\; \varepsilon_{i+1,j}\right), \qquad
+    \varepsilon^{y}_{i,j+\frac{1}{2}} = \max\!\left(\varepsilon_{i,j},\; \varepsilon_{i,j+1}\right).
+\end{equation}
+The superscripts label the two families of interfaces and not two different
+parameters: both are the single cell-centred field $\varepsilon_{i,j}$ sampled
+on the $x$- and on the $y$-faces. The $\max$ operator ensures that if either adjacent cell requires a larger explicit contribution, the interface flux is computed with the more explicit splitting, which enhances stability at transitions between low- and high-Mach regions.
+
+The behaviour of the splitting in the three flow regimes is summarised as follows.
+\begin{itemize}
+    \item \textbf{High-Mach number} ($M \gg 1$): $s = 0$ and thus $\varepsilon = 1$. The pressure flux is entirely retained in the explicit sub-system, and the scheme reduces to a standard fully explicit Godunov method. In this regime, the Riemann solver receives the complete flux information and can capture shocks and contact discontinuities without degradation.
+    \item \textbf{Low-Mach number} ($M \ll 1$): $s \approx 1- M^{14} \approx 1$ and $\varepsilon \approx M^{14} \approx 0$. Nearly all of the acoustic flux is delegated to the implicit solver, and the explicit time step is constrained only by the material velocity $|\mathbf{u}|$ rather than the sound speed $a$.
+    \item \textbf{Transitional regime} ($M \sim \mathcal{O}(1)$): $\varepsilon$ varies smoothly between the two limits, providing a balanced partition between the explicit upwind treatment and the implicit acoustic treatment.
+\end{itemize}
+Several properties of this definition are worth noting. First, $\varepsilon$ is computed locally at each cell interface from the primitive variables alone, requiring no global communication or iterative procedure. Second, $\varepsilon$ evolves automatically with the flow field at each time step, seamlessly tracking the development and interaction of waves and discontinuities.
+
+% \begin{remark}[Scaling of $\varepsilon$ in the low-Mach limit]
+% \label{rem:eps_scaling}
+% The choice $r = \frac{M^2}{(1+M^2)}$ yields $\varepsilon \sim M^2$ as 
+% $M \to 0$. This scaling is essential for the asymptotic 
+% efficiency of the scheme. For a general scaling 
+% $\varepsilon \sim M^\alpha$ with $\alpha > 0$, substitution into 
+% $\tilde\lambda^c_\pm = \tfrac{1}{2}\bigl(u(1+\varepsilon) 
+% \pm \sqrt{u^2(1-\varepsilon)^2 + 4\varepsilon^2 a^2}\bigr)$ and 
+% balancing the two terms under the discriminant in the limit 
+% $M \to 0$ with $|u| = Ma$ gives
+% \begin{equation*}
+% \max_{\pm}|\tilde\lambda^c_\pm| \;\sim\; 
+% \begin{cases}
+% |u|, & \alpha \geq 1, \\
+% M^\alpha\,a, & 0 < \alpha < 1.
+% \end{cases}
+% \end{equation*}
+% Since a fully explicit scheme is constrained by 
+% $\Delta t \sim \Delta x/a$, the resulting time-step speedup is 
+% $\mathcal{O}(1/M^{\min(\alpha,1)})$: it grows linearly with 
+% $\alpha$ up to $\alpha = 1$ and saturates at the optimal 
+% $\mathcal{O}(1/M)$ rate for $\alpha \geq 1$. The choice 
+% $r = M^2/(1+M^2)$ therefore falls in the asymptotically optimal 
+% regime, while providing a smooth monotone interpolation from 
+% $r \to 0$ as $M \to 0$ to $r \to 1$ as $M \to \infty$.
+% % \end{remark}
+
+% \subsection{Advection sub-system}\label{sec:advection}
+
+% The advective sub-system is integrated explicitly using a standard finite volume formulation. At each time step, the cell-averaged state $\mathbf{U}_{i,j}^{n}$ is advanced to an intermediate value $\mathbf{U}_{i,j}^{*}$ via
+% \begin{equation}\label{eq:explicit_update}
+% \mathbf{U}_{i,j}^{*}
+% =
+% \mathbf{U}_{i,j}^{n}
+% -
+% \frac{\Delta t}{\Delta x}
+% \left(
+% \tilde{\mathbf{F}}^{\varepsilon}_{i+\frac{1}{2},j}
+% -
+% \tilde{\mathbf{F}}^{\varepsilon}_{i-\frac{1}{2},j}
+% \right)
+% -
+% \frac{\Delta t}{\Delta y}
+% \left(
+% \tilde{\mathbf{G}}^{\varepsilon}_{i,j+\frac{1}{2}}
+% -
+% \tilde{\mathbf{G}}^{\varepsilon}_{i,j-\frac{1}{2}}
+% \right),
+% \end{equation}
+% where $\tilde{\mathbf{F}}^{\varepsilon}_{i+\frac{1}{2},j}$ and $\tilde{\mathbf{G}}^{\varepsilon}_{i,j+\frac{1}{2}}$ are the numerical fluxes associated with the $\varepsilon$-split advective sub-system $\tilde{\mathbf{F}}^c = \mathbf{F}^c + \varepsilon \mathbf{F}^p$, evaluated at the $x$- and $y$-interfaces respectively. These intercell fluxes are obtained from the HLLEM scheme 
+% \cite{Einfeldt1991}, applied to the $\varepsilon$-split flux 
+% Jacobian~\eqref{eq:jac} with eigenvalues~\eqref{eq:eigenvalues_split} 
+% and eigenvectors~\eqref{eq:eigvec_contact}--\eqref{eq:eigvec_acoustic}. 
+% The $y$-direction flux $\hat{\mathbf{G}}^{\varepsilon}$ is computed 
+% analogously, with the roles of $u$ and $v$ interchanged. In contrast 
+% to existing semi-implicit Toro--V\'{a}zquez flux splitting schemes~\cite{BoscheriPareschi2021,FVVEM}, 
+% whose weakly hyperbolic convective subsystem forces the use of scalar 
+% Rusanov dissipation, the strong hyperbolicity preserved by the adaptive 
+% $\varepsilon$-splitting admits the HLLEM flux and thus wave-family-dependent 
+% dissipation on the linearly degenerate fields.
+
+
+% We note that $\rho^{n+1} = \rho^*$, since the density equation does not involve the pressure flux and is therefore already fully updated at this stage.
+
+% To achieve second-order spatial accuracy, a TVD reconstruction is performed 
+% on the conservative variables $\mathbf{q} = (\rho, \rho u, \rho v, E)^T$ 
+% using the minmod limiter~\cite{LeVeque2002}, chosen for its robustness near 
+% strong discontinuities; the choice of TVD limiter is not critical to the 
+% conclusions of this work. This yields left and right states 
+% $\mathbf{U}^L_{i+\frac{1}{2},j}$ and $\mathbf{U}^R_{i+\frac{1}{2},j}$ at each interface.
+
+
+\subsection{Advection sub-system}\label{sec:advection}
+The advective sub-system is integrated explicitly using a standard finite 
+volume formulation. At each time step, the cell-averaged state 
+$\mathbf{U}_{i,j}^{n}$ is advanced to an intermediate value 
+$\mathbf{U}_{i,j}^{*}$ via
+\begin{equation}\label{eq:explicit_update}
+\mathbf{U}_{i,j}^{*}
+=
+\mathbf{U}_{i,j}^{n}
+-
+\frac{\Delta t}{\Delta x}
+\left(
+\tilde{\mathbf{F}}^{\varepsilon}_{i+\frac{1}{2},j}
+-
+\tilde{\mathbf{F}}^{\varepsilon}_{i-\frac{1}{2},j}
+\right)
+-
+\frac{\Delta t}{\Delta y}
+\left(
+\tilde{\mathbf{G}}^{\varepsilon}_{i,j+\frac{1}{2}}
+-
+\tilde{\mathbf{G}}^{\varepsilon}_{i,j-\frac{1}{2}}
+\right),
+\end{equation}
+where $\tilde{\mathbf{F}}^{\varepsilon}_{i+\frac{1}{2},j}$ and 
+$\tilde{\mathbf{G}}^{\varepsilon}_{i,j+\frac{1}{2}}$ are numerical fluxes 
+consistent with the $\varepsilon$-split convective flux 
+$\tilde{\mathbf{F}}^c = \mathbf{F}^c + \varepsilon \mathbf{F}^p$, evaluated 
+at the $x$- and $y$-interfaces. We describe the construction in the 
+$x$-direction; the $y$-direction flux follows by interchanging the roles 
+of $u$ and $v$.
+
+\paragraph{Standard IMEX baseline: scalar-dissipation fluxes.}
+Existing semi-implicit Toro--V\'{a}zquez splittings~\cite{BoscheriPareschi2021,FVVEM} 
+correspond to the fixed choice $\varepsilon \equiv 0$, for which the convective 
+sub-system is only weakly hyperbolic. The absence of a 
+complete set of linearly independent eigenvectors precludes the use of 
+characteristic-based Riemann solvers, and the explicit flux is then closed with a scalar dissipation of 
+Rusanov / Lax--Friedrichs type~\cite{Rusanov1962},
+\begin{equation}\label{eq:rusanov}
+\tilde{\mathbf{F}}^{\varepsilon}_{i+\frac{1}{2},j}
+=
+\frac{1}{2}\!\left[
+\tilde{\mathbf{F}}^{c}(\mathbf{U}^{L}_{i+\frac{1}{2},j}) + 
+\tilde{\mathbf{F}}^{c}(\mathbf{U}^{R}_{i+\frac{1}{2},j})
+- s^{\max}_{i+\frac{1}{2},j}\!\left(\mathbf{U}^{R}_{i+\frac{1}{2},j}-\mathbf{U}^{L}_{i+\frac{1}{2},j}\right)
+\right],
+\end{equation}
+where $s^{\max}_{i+\frac{1}{2},j}$ estimates the largest absolute eigenvalue of the convective 
+sub-system. Two standard choices are employed. The local Lax--Friedrichs
+(or Rusanov) flux takes the maximum characteristic speed of the two states 
+adjacent to the interface,
+\begin{equation}\label{eq:smax_local}
+s^{\max}_{i+\frac{1}{2},j}
+=
+\max\!\left(
+\bigl|\tilde{\lambda}^{c}_{\max}(\mathbf{U}^{L}_{i+\frac{1}{2},j})\bigr|,\;
+\bigl|\tilde{\lambda}^{c}_{\max}(\mathbf{U}^{R}_{i+\frac{1}{2},j})\bigr|
+\right),
+\end{equation}
+whereas the global Lax--Friedrichs (GLF) flux replaces it by the 
+maximum eigenvalue over the entire computational domain,
+\begin{equation}\label{eq:smax_global}
+s^{\max}
+=
+\max_{(i,j)\in\Omega_{h}}
+\bigl|\tilde{\lambda}^{c}_{\max}(\mathbf{U}^{n}_{i,j})\bigr|.
+\end{equation}
+The GLF variant introduces uniformly larger numerical dissipation and is 
+adopted only for the most stringent test cases (e.g.\ those involving very 
+strong shocks or near-vacuum states), while the Rusanov 
+flux~\eqref{eq:rusanov}--\eqref{eq:smax_local} is the default scalar-dissipation 
+choice otherwise.
+
+\paragraph{$\varepsilon$-IMEX: HLLEM flux.}
+For any $\varepsilon > 0$ the adaptive splitting form restores strong hyperbolicity of the convective 
+sub-system: the Jacobian~\eqref{eq:jac} admits three distinct 
+eigenvalues~\eqref{eq:eigenvalues_split} together with a complete set of right 
+eigenvectors~\eqref{eq:eigvec_contact}--\eqref{eq:eigvec_acoustic}. This 
+non-degenerate characteristic structure makes the HLLEM scheme of 
+Einfeldt~\cite{Einfeldt1988,Einfeldt1991} applicable. Starting from the robust 
+two-wave HLLE solver, HLLEM adds an anti-diffusive correction along the 
+linearly degenerate intermediate fields, so that contact discontinuities and 
+shear waves are resolved with the sharpness of a complete Riemann solver while 
+the positivity of HLLE is preserved.
+
+The wave-speed envelope is given by the Einfeldt estimates built from the 
+split eigenvalues~\eqref{eq:eigenvalues_split} of the left, right, and 
+Roe-average states,
+\begin{equation}\label{eq:hllem_speeds}
+s_{L} = \min\!\left(\tilde{\lambda}^{c}_{-,L},\,\tilde{\lambda}^{c}_{-,\ast},\,\tilde{\lambda}^{c}_{-,R}\right),
+\qquad
+s_{R} = \max\!\left(\tilde{\lambda}^{c}_{+,L},\,\tilde{\lambda}^{c}_{+,\ast},\,\tilde{\lambda}^{c}_{+,R}\right),
+\end{equation}
+where $\tilde{\lambda}^{c}_{\pm}$ are the acoustic-like eigenvalues 
+in~\eqref{eq:eigenvalues_split} and the subscripts $L$, $R$, $\ast$ denote 
+evaluation at the left, right, and Roe-average states, respectively. For 
+$s_{L}\geq 0$ or $s_{R}\leq 0$ the flux reduces to the upwind value 
+$\tilde{\mathbf{F}}^{c}(\mathbf{U}^{L})$ or $\tilde{\mathbf{F}}^{c}(\mathbf{U}^{R})$; 
+in the subsonic case $s_{L}<0<s_{R}$ the HLLEM flux reads
+\begin{equation}\label{eq:hllem}
+\tilde{\mathbf{F}}^{\varepsilon}_{i+\frac{1}{2},j}
+=
+\mathbf{F}^{\mathrm{HLL}}_{i+\frac{1}{2},j}
+-
+\frac{s_{L}\,s_{R}}{s_{R}-s_{L}}\,\phi\,
+\left(\alpha_{c}\,\mathbf{r}_{c} + \alpha_{s}\,\mathbf{r}_{s}\right),
+\end{equation}
+with the standard HLL flux
+\begin{equation}\label{eq:hll}
+\mathbf{F}^{\mathrm{HLL}}_{i+\frac{1}{2},j}
+=
+\frac{s_{R}\,\tilde{\mathbf{F}}^{c}(\mathbf{U}^{L}) - s_{L}\,\tilde{\mathbf{F}}^{c}(\mathbf{U}^{R})
++ s_{L} s_{R}\left(\mathbf{U}^{R}-\mathbf{U}^{L}\right)}{s_{R}-s_{L}}.
+\end{equation}
+The two linearly degenerate fields carried by $\tilde{\lambda}^{c}_{1}=u$ are 
+the entropy (contact) wave and the shear wave, with right eigenvectors and 
+wave strengths
+\begin{equation}\label{eq:hllem_waves}
+\mathbf{r}_{c} = 
+\begin{pmatrix} 1 \\ \tilde{u} \\ \tilde{v} \\ \tfrac{1}{2}(\tilde{u}^2+\tilde{v}^2) \end{pmatrix},
+\quad
+\alpha_{c} = \Delta\rho - \frac{\Delta p}{\tilde{a}^2};
+\qquad
+\mathbf{r}_{s} = 
+\begin{pmatrix} 0 \\ 0 \\ 1 \\ \tilde{v} \end{pmatrix},
+\quad
+\alpha_{s} = \Delta(\rho v) - \tilde{v}\,\Delta\rho,
+\end{equation}
+where $\Delta(\cdot)=(\cdot)^{R}-(\cdot)^{L}$ denotes the interface jump and 
+tildes denote Roe-average quantities. The anti-diffusion coefficient 
+$\phi\in[0,1]$ measures the separation of the contact speed from the acoustic 
+envelope~\cite{Einfeldt1991},
+\begin{equation}\label{eq:hllem_phi}
+\phi = \max\!\left(0,\; 1 - \frac{|\tilde{\lambda}^{c}_{1}|}{\max(|s_{L}|,|s_{R}|)}\right),
+\qquad \tilde{\lambda}^{c}_{1} = \tilde{u}.
+\end{equation}
+By construction $\phi\to 0$ when the contact speed approaches the acoustic 
+envelope (as near strong shocks), recovering the dissipative HLLE solver, 
+whereas $\phi\to 1$ for a well-separated contact, restoring the sharp 
+resolution of a complete Riemann solver on the contact and shear fields. The 
+HLLEM flux~\eqref{eq:hllem} thus delivers wave-family dependent dissipation, in 
+contrast to the uniform scalar dissipation of~\eqref{eq:rusanov}.
+
+We note that this anti-diffusive correction acts exclusively on the linearly 
+degenerate fields. The contact field $\tilde{\lambda}^{c}_{1}=u$ remains 
+linearly degenerate for every $\varepsilon\in(0,1]$, and the shear wave is 
+likewise unaffected by the splitting, since the pressure flux $\mathbf{F}^{p}$ 
+in~\eqref{eq:TVsplit} does not act on the transverse momentum. The acoustic 
+eigenvalues, by contrast, are the components restored by the splitting. HLLEM 
+therefore sharpens precisely the contact and shear waves---where low dissipation 
+is both desirable and safe---while leaving the acoustic dissipation, and thus the 
+robustness of the underlying HLLE solver, intact for any $\varepsilon$. In the 
+high-Mach limit $\varepsilon = 1$, the split flux coincides with the full Euler 
+flux and~\eqref{eq:hllem} reduces to the standard HLLEM solver of the Euler 
+equations, so that shocks are captured by a fully upwind Godunov-type flux. The 
+$y$-direction flux $\tilde{\mathbf{G}}^{\varepsilon}_{i,j+\frac{1}{2}}$ is 
+obtained analogously, with $u$ and $v$ interchanged in 
+\eqref{eq:hllem_speeds}--\eqref{eq:hllem_phi}.
+
+
+
+We note that $\rho^{n+1} = \rho^*$, since the density equation does not 
+involve the pressure flux and is therefore already fully updated at this 
+stage. To achieve second-order spatial accuracy, a TVD reconstruction is 
+performed on the conservative variables $\mathbf{q} = (\rho, \rho u, \rho v, E)^T$ 
+using the minmod limiter~\cite{LeVeque2002}, chosen for its robustness near 
+strong discontinuities; the choice of TVD limiter is not critical to the 
+conclusions of this work. This yields left and right states 
+$\mathbf{U}^L_{i+\frac{1}{2},j}$ and $\mathbf{U}^R_{i+\frac{1}{2},j}$ at each 
+interface.
+
+\subsection{Pressure sub-system}\label{sec:pressure}
+After the explicit convective update~\eqref{eq:explicit_update}, the 
+density $\rho^{n+1}$ is known and the intermediate momentum 
+$(\rho \mathbf{u})^*$ has been updated with only the $\varepsilon$-fraction 
+of the pressure gradient. The remaining $(1-\varepsilon)$-fraction is 
+treated implicitly. This section derives the implicit pressure solve and 
+the subsequent momentum and energy updates in semi-discrete form; the 
+fully discrete counterparts are presented in Section~\ref{sec:fully_discrete}.
+
+\subsubsection{Momentum update}
+The final momentum is obtained by adding the implicit pressure gradient 
+to the intermediate momentum:
+\begin{equation}\label{eq:mom_update_cont}
+(\rho \mathbf{u})^{n+1} 
+= (\rho \mathbf{u})^* 
+  - \Delta t\, \nabla\!\cdot\!\bigl[(1-\varepsilon)\, p^{n+1}\, \mathbf{I}\bigr].
+\end{equation}
+The pressure gradient is weighted by $(1-\varepsilon)$, reflecting that 
+only the implicit fraction of the pressure contributes to this update. 
+Note that $(1-\varepsilon)$ varies in space through the Mach-number 
+indicator of Section~\ref{sec:eps_strategy}.
+
+\subsubsection{Derivation of the pressure wave equation}
+From the pressure sub-system~\eqref{eq:pressure_sys}, the discrete energy 
+equation reads
+\begin{equation}\label{eq:energy_implicit}
+    \frac{E^{n+1} - E^*}{\Delta t} 
+    + \nabla \cdot \left[ (1-\varepsilon)\, h^n\, (\rho \mathbf{u})^{n+1} \right] = 0.
+\end{equation}
+Using the ideal gas equation of state~\eqref{eq:eos} and decomposing 
+$E^{n+1} = \frac{p^{n+1}}{(\gamma-1)} + \frac{|(\rho\mathbf{u})^{n+1}|^2}{(2\rho^{n+1})}$, we obtain
+\begin{equation}\label{eq:pressure_from_energy}
+    \frac{1}{\gamma-1}\, p^{n+1} 
+    + \frac{|(\rho\mathbf{u})^{n+1}|^2}{2\rho^{n+1}} 
+    + \Delta t\, \nabla \cdot \left[ (1-\varepsilon)\, h^n\, (\rho \mathbf{u})^{n+1} \right] 
+    = E^*.
+\end{equation}
+Inserting the momentum update~\eqref{eq:mom_update_cont} into 
+\eqref{eq:pressure_from_energy} eliminates $(\rho\mathbf{u})^{n+1}$ inside 
+the divergence and yields an elliptic wave equation for the scalar 
+pressure field:
+\begin{equation}\label{eq:pressure_elliptic_full}
+    \frac{1}{\gamma-1}\, p^{n+1} 
+    - \Delta t^2\, \nabla \cdot \left[ (1-\varepsilon)\, h^n\, \nabla\bigl((1-\varepsilon)\, p^{n+1}\bigr) \right] 
+    = E^* 
+    - \frac{|(\rho\mathbf{u})^{n+1}|^2}{2\rho^{n+1}} 
+    - \Delta t\, \nabla \cdot \left[ (1-\varepsilon)\, h^n\, (\rho\mathbf{u})^* \right].
+\end{equation}
+
+\subsubsection{Two-stage pressure solve}\label{sec:two_stage}
+The right-hand side of~\eqref{eq:pressure_elliptic_full} involves the 
+kinetic energy $\frac{|(\rho\mathbf{u})^{n+1}|^2}{(2\rho^{n+1})}$ at the new time 
+level, which is not yet available since $(\rho\mathbf{u})^{n+1}$ depends 
+on $p^{n+1}$ through~\eqref{eq:mom_update_cont}. To avoid a nonlinear 
+solve, a Picard iterative method could be used as proposed 
+in~\cite{DumbserCasulli2016}, or a semi-implicit time linearisation could 
+be performed along the lines of~\cite{BoscheriPareschi2021}. In this 
+work, we adopt a two-stage strategy: 
+the pressure wave equation~\eqref{eq:pressure_elliptic_full} is solved 
+twice. The first solve yields a pressure flux $\tilde{p}^{n+1}$, 
+used to update the momentum; the second solve yields the pressure state $p^{n+1}$, which guarantees thermodynamic consistency~\cite{FVVEM}.
+
+\paragraph{First pressure solve.}
+The pressure wave equation is first solved using the intermediate momentum 
+$(\rho\mathbf{u})^*$ as a provisional value for the new kinetic energy:
+\begin{equation}\label{eq:pressure_first}
+    \frac{1}{\gamma-1}\, \tilde{p}^{n+1} 
+    - \Delta t^2\, \nabla \cdot \left[ (1-\varepsilon)\, h^n\, \nabla\bigl((1-\varepsilon)\, \tilde{p}^{n+1}\bigr) \right] 
+    = E^* 
+    - \frac{|(\rho\mathbf{u})^{*}|^2}{2\rho^{n+1}} 
+    - \Delta t\, \nabla \cdot \left[ (1-\varepsilon)\, h^n\, (\rho\mathbf{u})^* \right].
+\end{equation}
+
+\paragraph{Momentum update.}
+The momentum is then advanced using $\tilde{p}^{n+1}$:
+\begin{equation}\label{eq:mom_final_cont}
+(\rho \mathbf{u})^{n+1} 
+= (\rho \mathbf{u})^* 
+  - \Delta t\, \nabla\!\cdot\!\bigl[(1-\varepsilon)\, \tilde{p}^{n+1}\, \mathbf{I}\bigr].
+\end{equation}
+
+\paragraph{Second pressure solve.}
+To guarantee thermodynamic consistency and conservation of the new energy 
+$E^{n+1}$, the pressure wave equation is solved once again for the 
+pressure state $p^{n+1}$, with the kinetic energy now computed from the 
+updated momentum~\eqref{eq:mom_final_cont}:
+\begin{equation}\label{eq:pressure_second}
+    \frac{1}{\gamma-1}\, p^{n+1} 
+    - \Delta t^2\, \nabla \cdot \left[ (1-\varepsilon)\, h^n\, \nabla\bigl((1-\varepsilon)\, p^{n+1}\bigr) \right] 
+    = E^* 
+    - \frac{|(\rho\mathbf{u})^{n+1}|^2}{2\rho^{n+1}} 
+    - \Delta t\, \nabla \cdot \left[ (1-\varepsilon)\, h^n\, (\rho\mathbf{u})^* \right].
+\end{equation}
+The new total energy $E^{n+1}$ then follows directly from its 
+definition~\eqref{eq:total_energy}.
+
+
+
+
+
+
+
+
+
+\subsection{Further stabilisation for high-Mach number flows}
+\label{sec:laplacian_dissipation}
+
+When strong discontinuities occur in the flow, the central-difference 
+discretisation adopted in the pressure wave equations~(\ref{eq:pressure_first}) 
+and~(\ref{eq:pressure_second}) cannot fully eliminate overshooting and undershooting 
+in the numerical solution. This leads to the development of localised 
+oscillations in the pressure field.
+
+To address this issue, we adopt the a priori flattener strategy 
+proposed by Boscheri and Pareschi~\cite{BoscheriPareschi2021}, in which 
+an extra dissipation is added only in cells where shocks are detected. 
+The shock indicator $\chi^n \in [0,1]$ is the cell-centred flattener 
+variable originally introduced by Balsara~\cite{balsara2012self}, defined as
+\begin{equation}\label{eq:chi_full}
+\tilde{\chi}^{n}
+\;=\;
+\min\!\Bigl[\,1,\;\max\!\Bigl(0,\;
+-\,\frac{\delta\,(\nabla\!\cdot\!\mathbf{u}^{n})
+        \;+\;k_{1}\,a^{n}_{\min}}
+       {k_{1}\,a^{n}_{\min}}\Bigr)\Bigr],
+\qquad
+\chi^{n} = \max_{\mathcal{N}}\tilde{\chi}^{n},
+\end{equation}
+where $\delta=\min(\Delta x,\Delta y)$, $k_{1}=10^{-3}$, $a^{n}_{\min}$ 
+denotes the minimum sound speed in the von Neumann neighbourhood, and 
+$\mathcal{N}$ is the $3\times 3$ stencil over which the maximum is 
+taken. By construction, $\chi^n \approx 0$ in smooth regions and 
+$\chi^n \to 1$ inside and adjacent to shocks.
+
+In contrast to~\cite{BoscheriPareschi2021}, where the additional 
+dissipation is introduced explicitly through a Rusanov-type modification 
+of the energy flux within a convex combination strategy, we instead 
+augment the pressure wave equation with a shock-activated Laplacian 
+term acting directly on the implicit pressure unknown. The augmented 
+pressure wave equation reads
+\begin{equation}
+\label{eq:p_subsystem_laplacian}
+\begin{aligned}
+\frac{p^{n+1}}{\gamma-1}
+&-\Delta t^{2}\,
+\bigl[\partial_{x}\bigl((1-\varepsilon)\,h^{n}\,\partial_{x}\bigl((1-\varepsilon)\,p^{n+1}\bigr)\bigr)
++ \partial_{y}\bigl((1-\varepsilon)\,h^{n}\,\partial_{y}\bigl((1-\varepsilon)\,p^{n+1}\bigr)\bigr)\bigr]\\
+&-\frac{\Delta t}{\gamma-1}\,
+\bigl[\partial_{x}\bigl(\kappa^{x,n}\,\partial_{x}p^{n+1}\bigr)
++ \partial_{y}\bigl(\kappa^{y,n}\,\partial_{y}p^{n+1}\bigr)\bigr]
+\;=\; b^{n},
+\end{aligned}
+\end{equation}
+with the dissipation coefficients defined direction-wise as
+\begin{equation}\label{eq:kappa_def}
+\kappa^{x,n} \;=\; \chi^{n}\,|u^{n}|\,\Delta x\,,
+\qquad
+\kappa^{y,n} \;=\; \chi^{n}\,|v^{n}|\,\Delta y\,.
+\end{equation}
+The use of the convective velocity in $\kappa^{x,n}$ and $\kappa^{y,n}$ 
+ensures that the asymptotic-preserving property of the underlying IMEX 
+scheme is retained in the low-Mach limit. The Laplace operator is 
+discretised implicitly, so the additional term does not introduce any 
+restriction on the time step beyond the convective CFL condition.
+
+
+\subsection{Second-order time discretisation}\label{sec:imex_rk}
+
+The semi-discrete scheme presented in the previous section is first-order accurate in time. To achieve second-order accuracy, we rely on the class of semi-implicit IMEX time integrators proposed in~\cite{BoscarinoRusso2009}. These Runge--Kutta methods are well suited to our semi-discrete scheme since we have applied a time linearisation to the split form of the fluxes. Such linearisation is typically referred to as the semi-implicit technique.
+
+The governing equations can be written in the form of an autonomous system
+\begin{equation}\label{eq:autonomous}
+    \frac{\partial \mathbf{q}}{\partial t} = \mathbf{H}\!\left(\mathbf{q}^E(t),\, \mathbf{q}^I(t)\right),
+\end{equation}
+with initial condition $\mathbf{q}_0 = \mathbf{q}(t=0)$. The function $\mathbf{H}$ represents the spatial approximation of the flux terms, and it is a function of two arguments: the explicit state vector $\mathbf{q}^E$ (associated with the convective sub-system) and the implicit state vector $\mathbf{q}^I$ (associated with the pressure sub-system). To integrate the system~\eqref{eq:autonomous} in time, an IMEX Runge--Kutta scheme is employed, see e.g.~\cite{PareschiRusso2005} for Stiffly Accurate (SA) IMEX-RK methods widely used for the construction of multi-scale schemes. An $s$-stage IMEX-RK scheme is described by a double Butcher tableau
+\begin{equation}\label{eq:butcher_double}
+    \begin{array}{c|c}
+        \tilde{c} & \tilde{A} \\
+        \hline
+          & \tilde{b}^T
+    \end{array}
+    \qquad
+    \begin{array}{c|c}
+        c & A \\
+        \hline
+          & b^T
+    \end{array}\;,
+\end{equation}
+with the matrices $(\tilde{A}, A) \in \mathbb{R}^{s \times s}$ and the vectors $(\tilde{c}, c, \tilde{b}, b) \in \mathbb{R}^s$. The tilde symbol refers to the explicit scheme and the matrix $\tilde{A} = (\tilde{a}_{ij})$ is a lower triangular matrix with zero elements on the diagonal, while $A = (a_{ij})$ is a lower triangular matrix with non-zero elements on the diagonal, which accounts for the implicit scheme. Following~\cite{BoscheriThomann2024,BoscheriPareschi2021}, we adopt the LSDIRK2 scheme, which is represented by the following tableaux
+\begin{equation}\label{eq:LSDIRK2}
+    \begin{array}{c|cc}
+        0 & 0 & 0 \\
+        \tilde{c} & \tilde{c} & 0 \\
+        \hline
+          & 1-\alpha & \alpha
+    \end{array}
+    \qquad
+    \begin{array}{c|cc}
+        \alpha & \alpha & 0 \\
+        1 & 1-\alpha & \alpha \\
+        \hline
+          & 1-\alpha & \alpha
+    \end{array}\;,
+\end{equation}
+with $\alpha = 1 - 1/\sqrt{2}$ and $\tilde{c} = 1/(2\alpha)$. Since $\tilde{b} = b$ and $b$ coincides with the last row of $A$ in~\eqref{eq:LSDIRK2}, the LSDIRK2 scheme is Stiffly Accurate (SA), which is a crucial property for ensuring asymptotic consistency and accuracy of the scheme in the low-Mach limit, see also~\cite{BoscarinoRusso2009,BoscarinoEtAl2018}.
+
+To obtain the semi-implicit IMEX-RK method, let us first set $\mathbf{q}^E_0 = \mathbf{q}^n$ and $\mathbf{q}^I_0 = \mathbf{q}^n$. The stage values for $i = 1,\ldots,s$ are then computed as
+\begin{align}
+    \mathbf{Q}^E_i &= \mathbf{q}^n + \Delta t \sum_{j=1}^{i-1} \tilde{a}_{ij}\, \mathbf{k}_j, \qquad 2 \leq i \leq s, \label{eq:QE}\\
+    \mathbf{Q}^I_i &= \mathbf{q}^n + \Delta t \sum_{j=1}^{i-1} a_{ij}\, \mathbf{k}_j, \qquad 2 \leq i \leq s, \label{eq:QI}\\
+    \mathbf{k}_i &= \mathbf{H}\!\left(\mathbf{Q}^E_i,\, \mathbf{Q}^I_i + \Delta t\, a_{ii}\, \mathbf{k}_i\right), \qquad 1 \leq i \leq s. \label{eq:ki}
+\end{align}
+The evaluation of the stage fluxes~\eqref{eq:ki} corresponds to the implicit pressure sub-system~\eqref{eq:pressure_elliptic_full}, whose fully discrete form is given in Section~\ref{sec:fully_discrete}. Specifically, at each stage $i$:
+\begin{enumerate}
+    \item[(a)] The adaptive splitting parameters $\varepsilon^x_{i+\frac{1}{2},j}$ and $\varepsilon^y_{i,j+\frac{1}{2}}$ are computed from the solution at the current RK-stage.
+    \item[(b)] The explicit stage value $\mathbf{Q}^E_i$ serves as the input for the TVD reconstruction and the computation of the $\varepsilon$-split numerical flux via the HLLEM flux.
+    \item[(c)] The implicit stage value $\mathbf{Q}^I_i$ provides the base state to which the implicit pressure correction is applied. The implicit time step at each stage is $a_{ii}\,\Delta t$.
+\end{enumerate}
+
+The numerical solution is updated as $\mathbf{q}^{n+1} = \mathbf{q}^s$, i.e.\ the solution coincides with the last Runge--Kutta stage because of the SA property of the chosen IMEX scheme~\eqref{eq:LSDIRK2}.
+
+% \begin{remark}
+% Since the IMEX-RK scheme is only L-stable and not unconditionally stable (due to the time linearization of the nonlinear pressure terms), the time step is always limited by the CFL condition based on the $\varepsilon$-split eigenvalues. For high-Mach flows, the flow speed is responsible for the most severe restriction, while for low-Mach flows the splitting parameter ensures that the time step is constrained only by the material velocity. In all test cases considered in this work, a CFL number of $0.4$ is used.
+% \end{remark}
+%% Use \subsection commands to start a subsection.
+\subsection{Fully discrete scheme in two space dimensions}\label{sec:fully_discrete}
+
+We introduce the following discrete operators that will be used in the fully discrete scheme. All operators are defined on a uniform Cartesian grid with cell sizes $\Delta x$ and $\Delta y$.
+
+\paragraph{Dissipative flux operator $\mathcal{F}(f(q))$.}
+This operator computes an HLLEM flux for the $\varepsilon$-split system. In the $x$-direction, it yields a numerical flux of the form
+\begin{equation}\label{eq:F_operator}
+    \mathcal{F}^x(f(q))_{i,j} = \frac{1}{\Delta x}\left( \hat{f}_{i+\frac{1}{2},j} - \hat{f}_{i-\frac{1}{2},j} \right),
+\end{equation}
+where $\hat{f}_{i+\frac{1}{2},j}$ is the numerical flux at the interface $(i+\frac{1}{2},j)$. The multidimensional extension is $\mathcal{F}(f(q)) = \mathcal{F}^x(f(q)) + \mathcal{F}^y(f(q))$.
+
+\paragraph{Central flux operator $\mathcal{B}(f(q))$.}
+This operator is a second-order central flux. In the $x$-direction:
+\begin{equation}\label{eq:B_operator}
+    \mathcal{B}^x(f(q))_{i,j} = \frac{1}{\Delta x}\left( \frac{f(q_{i,j}) + f(q_{i+1,j})}{2} - \frac{f(q_{i-1,j}) + f(q_{i,j})}{2} \right).
+\end{equation}
+
+% \paragraph{Differential operator $\mathcal{H}(\kappa, q)$.}
+% This operator approximates $\partial_x(\kappa \,\partial_x q)$ to second order. In the $x$-direction:
+% \begin{equation}\label{eq:H_operator}
+%     \mathcal{H}^x(\kappa, q)_{i,j} = \frac{1}{\Delta x^2}\left( \kappa_{i+\frac{1}{2},j}\left(q_{i+1,j} - q_{i,j}\right) - \kappa_{i-\frac{1}{2},j}\left(q_{i,j} - q_{i-1,j}\right) \right).
+% \end{equation}
+% The multidimensional extension is $\mathcal{H}(\kappa, q) = \mathcal{H}^x(\kappa, q) + \mathcal{H}^y(\kappa, q)$.
+
+\paragraph{Pressure gradient operator $\mathcal{G}(p)$.}
+The discrete pressure gradient used in the momentum update is defined componentwise by
+\begin{subequations}\label{eq:grad_operator_2d}
+\begin{align}
+    \mathcal{G}^x_{i,j}(p) &= \frac{1}{\Delta x}\left[
+        (1-\varepsilon^x_{i+\frac{1}{2},j})\,\frac{p_{i,j} + p_{i+1,j}}{2}
+      - (1-\varepsilon^x_{i-\frac{1}{2},j})\,\frac{p_{i-1,j} + p_{i,j}}{2}
+    \right], \\
+    \mathcal{G}^y_{i,j}(p) &= \frac{1}{\Delta y}\left[
+        (1-\varepsilon^y_{i,j+\frac{1}{2}})\,\frac{p_{i,j} + p_{i,j+1}}{2}
+      - (1-\varepsilon^y_{i,j-\frac{1}{2}})\,\frac{p_{i,j-1} + p_{i,j}}{2}
+    \right].
+\end{align}
+\end{subequations}
+This operator reduces to a standard second-order central difference when $\varepsilon$ is spatially uniform.
+
+\paragraph{Composed elliptic operator $\mathcal{L}(p)$.}
+Inserting the discrete momentum update~\eqref{eq:mom_update_disc} into the implicit energy flux 
+$(1-\varepsilon)\,h\,(\rho\mathbf{u})^{n+1}$ evaluated at the cell faces yields the composed elliptic operator 
+$\mathcal{L}(p) = \mathcal{L}^x(p) + \mathcal{L}^y(p)$, with
+\begin{subequations}\label{eq:composed_2d}
+\begin{align}
+\mathcal{L}^x(p)_{i,j} &= \frac{1}{\Delta x}\left[
+    (1-\varepsilon^x_{i+\frac{1}{2},j})\,h^x_{i+\frac{1}{2},j}\,\frac{\mathcal{G}^x_{i,j}(p) + \mathcal{G}^x_{i+1,j}(p)}{2}
+  - (1-\varepsilon^x_{i-\frac{1}{2},j})\,h^x_{i-\frac{1}{2},j}\,\frac{\mathcal{G}^x_{i-1,j}(p) + \mathcal{G}^x_{i,j}(p)}{2}
+\right], \label{eq:composed_Lx} \\
+\mathcal{L}^y(p)_{i,j} &= \frac{1}{\Delta y}\left[
+    (1-\varepsilon^y_{i,j+\frac{1}{2}})\,h^y_{i,j+\frac{1}{2}}\,\frac{\mathcal{G}^y_{i,j}(p) + \mathcal{G}^y_{i,j+1}(p)}{2}
+  - (1-\varepsilon^y_{i,j-\frac{1}{2}})\,h^y_{i,j-\frac{1}{2}}\,\frac{\mathcal{G}^y_{i,j-1}(p) + \mathcal{G}^y_{i,j}(p)}{2}
+\right], \label{eq:composed_Ly}
+\end{align}
+\end{subequations}
+where $\mathcal{G}$ is the pressure gradient~\eqref{eq:grad_operator_2d} and the face-averaged enthalpies are
+\begin{equation}\label{eq:h_face}
+h^x_{i+\frac{1}{2},j} = \frac{1}{2}(h_{i,j} + h_{i+1,j}), 
+\qquad
+h^y_{i,j+\frac{1}{2}} = \frac{1}{2}(h_{i,j} + h_{i,j+1}).
+\end{equation}
+Since $\mathcal{G}^x_{i,j}$ involves $p_{i-1,j}$, $p_{i,j}$ and $p_{i+1,j}$, the operator $\mathcal{L}^x$ couples the five cells 
+$\{i\!-\!2,\dots,i\!+\!2\}$ and, analogously, $\mathcal{L}^y$ couples the five cells $\{j\!-\!2,\dots,j\!+\!2\}$; 
+that is, $\mathcal{L}$ has a five-point stencil in each coordinate direction.
+
+A single time step of the adaptive IMEX method from time $t^n$ to $t^{n+1} = t^n + \Delta t$ proceeds through the following steps. For clarity, we present the first-order scheme; the extension to second order via the IMEX Runge--Kutta framework described in Section~\ref{sec:imex_rk} is straightforward.
+
+\begin{enumerate}
+\item \textbf{Update the adaptive splitting parameter $\varepsilon$.}
+The cell-centred splitting parameter is evaluated from the Mach-number 
+indicator at time $t^n$:
+\begin{equation}\label{eq:eps_cell}
+    \varepsilon_{i,j} = 1 - s_{i,j}(M_{i,j}^n),
+\end{equation}
+with $s_{i,j}(\cdot)$ defined as in~\eqref{eq:eps_mach},
+$M_{i,j}^n = \sqrt{(u_{i,j}^n)^2 + (v_{i,j}^n)^2}\,\bigl/\,a_{i,j}^n$, 
+and $a_{i,j}^n = \sqrt{\gamma\,p_{i,j}^n/\rho_{i,j}^n}$, which is the
+discrete form of~\eqref{eq:mach}. The interface values
+$\varepsilon^{x}_{i+\frac{1}{2},j}$ and $\varepsilon^{y}_{i,j+\frac{1}{2}}$
+follow from~\eqref{eq:eps_face}.
+
+\item \textbf{Solve the explicit convective sub-system} based on the $\varepsilon$-split flux for density, momentum, and energy:
+\begin{align}
+    \rho_{i,j}^* &= \rho_{i,j}^n - \Delta t \left[ \mathcal{F}^x\!\left((\rho u)^n\right) + \mathcal{F}^y\!\left((\rho v)^n\right) \right], \label{eq:step1_rho}\\
+    (\rho u)_{i,j}^* &= (\rho u)_{i,j}^n - \Delta t \left[ \mathcal{F}^x\!\left((\rho u u)^n + \varepsilon^x p^n\right) + \mathcal{F}^y\!\left((\rho u v)^n\right) \right], \label{eq:step1_rhou}\\
+    (\rho v)_{i,j}^* &= (\rho v)_{i,j}^n - \Delta t \left[ \mathcal{F}^x\!\left((\rho v u)^n\right) + \mathcal{F}^y\!\left((\rho v v)^n + \varepsilon^y p^n\right) \right], \label{eq:step1_rhov}\\
+    E_{i,j}^* &= E_{i,j}^n - \Delta t \left[ \mathcal{F}^x\!\left(k^n u^n + \varepsilon^x (\rho u)^n h^n \right) + \mathcal{F}^y\!\left(k^n v^n + \varepsilon^y (\rho v)^n h^n\right) \right]. \label{eq:step1_rhoE}
+\end{align}
+We note that $\rho^*_{i,j} = \rho^{n+1}_{i,j}$, since the density equation does not involve the pressure flux and is therefore already fully updated at this stage.
+
+
+\item \textbf{First pressure solve.}
+Substituting the discrete momentum update~\eqref{eq:mom_update_disc} into 
+the discrete energy equation yields the pressure wave equation, 
+augmented with the shock-activated Laplacian dissipation. The shock 
+indicator and the corresponding dissipation coefficient are first 
+evaluated from the known velocity and sound speed at time $t^{n}$:
+\begin{equation}\label{eq:chi_discrete}
+\tilde{\chi}^{n}_{i,j}
+\;=\;
+\min\!\Bigl[\,1,\;\max\!\Bigl(0,\;
+-\,\frac{\delta\,(\nabla\!\cdot\!\mathbf{u}^{n})_{i,j}
+        \;+\;k_{1}\,a^{n}_{i,j,\min}}
+       {k_{1}\,a^{n}_{i,j,\min}}\Bigr)\Bigr],
+\qquad
+\chi^{n}_{i,j}
+=
+\max_{|i'-i|\le 1,\;|j'-j|\le 1}
+\tilde{\chi}^{n}_{i',j'}\,,
+\end{equation}
+with $\delta=\min(\Delta x,\Delta y)$, $k_{1}=10^{-3}$, and 
+$a^{n}_{i,j,\min}=\min(a^{n}_{i,j},a^{n}_{i\pm1,j},a^{n}_{i,j\pm1})$. 
+The dissipation coefficient is anisotropic and defined direction-wise as
+\begin{equation}\label{eq:kappa_discrete}
+\kappa^{x,n}_{i,j} = \chi^{n}_{i,j}\,|u_{i,j}^{n}|\,\Delta x,
+\qquad
+\kappa^{y,n}_{i,j} = \chi^{n}_{i,j}\,|v_{i,j}^{n}|\,\Delta y.
+\end{equation}
+Solved with the intermediate momentum $(\rho\mathbf{u})^*$ in the 
+kinetic energy, the augmented pressure wave equation reads
+\begin{equation}\label{eq:pressure_first_discrete}
+\frac{1}{\gamma - 1}\,\tilde{p}^{n+1}_{i,j} 
+- \Delta t^2\,\mathcal{L}(\tilde{p}^{n+1})_{i,j} 
+- \frac{\Delta t}{\gamma - 1}\,
+\Bigl[\partial_{x}\bigl(\kappa^{x,n}\,\partial_{x}\tilde{p}^{n+1}\bigr)
++ \partial_{y}\bigl(\kappa^{y,n}\,\partial_{y}\tilde{p}^{n+1}\bigr)\Bigr]_{i,j}
+= \tilde{b}_{i,j},
+\end{equation}
+with the right-hand side
+\begin{equation}\label{eq:rhs_first}
+\tilde{b}_{i,j} = E_{i,j}^{*} 
+- \frac{\bigl((\rho u)_{i,j}^{*}\bigr)^2 + \bigl((\rho v)_{i,j}^{*}\bigr)^2}{2\,\rho_{i,j}^{n+1}}
+- \Delta t\left[ \mathcal{B}^x\!\left((1-\varepsilon^x)\,h\,(\rho u)^*\right)_{i,j}
+                + \mathcal{B}^y\!\left((1-\varepsilon^y)\,h\,(\rho v)^*\right)_{i,j} \right].
+\end{equation}
+The augmented linear system is solved using 
+the GMRES method up to a prescribed tolerance (typically set to 
+$10^{-14}$).
+
+\item \textbf{Momentum update.}
+The momentum is updated using the pressure flux $\tilde{p}^{n+1}$:
+\begin{subequations}\label{eq:mom_update_disc}
+\begin{align}
+(\rho u)^{n+1}_{i,j} &= (\rho u)^{*}_{i,j} - \Delta t\,\mathcal{G}^{x}_{i,j}(\tilde{p}^{n+1}), \\
+(\rho v)^{n+1}_{i,j} &= (\rho v)^{*}_{i,j} - \Delta t\,\mathcal{G}^{y}_{i,j}(\tilde{p}^{n+1}).
+\end{align}
+\end{subequations}
+
+\item \textbf{Second pressure solve.}
+The augmented pressure wave equation is solved once more, with the 
+kinetic energy now evaluated from the updated 
+momentum~\eqref{eq:mom_update_disc} and using the same shock-activated 
+dissipation coefficients~\eqref{eq:kappa_discrete}:
+\begin{equation}\label{eq:pressure_second_discrete}
+\frac{1}{\gamma - 1}\,p^{n+1}_{i,j} 
+- \Delta t^2\,\mathcal{L}(p^{n+1})_{i,j} 
+- \frac{\Delta t}{\gamma - 1}\,
+\Bigl[\partial_{x}\bigl(\kappa^{x,n}\,\partial_{x}p^{n+1}\bigr)
++ \partial_{y}\bigl(\kappa^{y,n}\,\partial_{y}p^{n+1}\bigr)\Bigr]_{i,j}
+= b_{i,j},
+\end{equation}
+where
+\begin{equation}\label{eq:rhs_second}
+b_{i,j} = E_{i,j}^{*} 
+- \frac{\bigl((\rho u)_{i,j}^{n+1}\bigr)^2 + \bigl((\rho v)_{i,j}^{n+1}\bigr)^2}{2\,\rho_{i,j}^{n+1}}
+- \Delta t\left[ \mathcal{B}^x\!\left((1-\varepsilon^x)\,h\,(\rho u)^*\right)_{i,j}
+                + \mathcal{B}^y\!\left((1-\varepsilon^y)\,h\,(\rho v)^*\right)_{i,j} \right].
+\end{equation}
+
+
+
+\item \textbf{Energy update.}
+The new total energy is reconstructed from the pressure state and the updated momentum:
+\begin{equation}\label{eq:energy_update_discrete}
+    E^{n+1}_{i,j} = \frac{p^{n+1}_{i,j}}{\gamma-1}
+    + \frac{\bigl((\rho u)^{n+1}_{i,j}\bigr)^2 + \bigl((\rho v)^{n+1}_{i,j}\bigr)^2}{2\,\rho^{n+1}_{i,j}}.
+\end{equation}
+\end{enumerate}
+
+% \begin{remark}
+% When $\varepsilon = 1$ everywhere, all $(1-\varepsilon)$ factors vanish: the differential operator $\mathcal{H}$ and the Laplace operator $\mathcal{L}^5$ in are zero, the pressure equation reduces to $p^{n+1} = (\gamma-1)\,b$, the momentum correction in Step~3 vanishes, and the scheme recovers a standard fully explicit finite volume method. Conversely, when $\varepsilon = 0$, the full pressure flux is treated implicitly, and the scheme reduces to the original semi-implicit formulation of~\cite{BoscheriPareschi2021,FVVEM}.
+% \end{remark}
+
+% \begin{remark}
+% The use of $|u|_{\max}$ rather than the sound speed $a$ in the Laplace operator $\mathcal{L}^5$ is essential for maintaining the asymptotic-preserving property. In the low-Mach limit $M \to 0$, the total numerical dissipation scales as $\mathcal{O}(|u|)$, not $\mathcal{O}(a)$, ensuring that the scheme does not introduce excessive diffusion that would destroy the incompressible limit.
+% \end{remark}
+
+
+
+\section{Numerical Results}
+\label{sec:results}
+
+In this section, we present a suite of test cases for the compressible Euler equations aiming at demonstrating the accuracy, robustness, and resolution of our new scheme across different Mach number regimes. Unless otherwise specified, we set $\gamma = 1.4$ and compute the time step $\Delta t$ from the CFL condition based on the convective eigenvalues of the $\varepsilon$-split 
+system with $\mathrm{CFL} = 0.4$. For the first $N_{\mathrm{startup}} = 5$ time steps, 
+however, $\Delta t$ is instead restricted by the full acoustic CFL condition (i.e., 
+including the acoustic eigenvalues) to ensure stability during the startup phase.
+
+\subsection{Accuracy of the numerical scheme}\label{sec:accuracy}
+
+To assess the accuracy of the proposed scheme, we consider the 
+smooth isentropic vortex benchmark of Hu and Shu~\cite{HuShu1999}. 
+The computational domain is $\Omega = [0, 10]^2$ with periodic 
+boundary conditions in both directions. The initial condition 
+consists of a vortex of strength $\beta = 5$ centred at 
+$(x_c, y_c) = (5, 5)$, superimposed on a uniform background flow 
+with state $(\rho_\infty, u_\infty, v_\infty, p_\infty) = (1, 1, 1, 1)$. 
+The vortex perturbations are
+\begin{align}
+\delta u &= -\frac{\beta}{2\pi}\,(y - y_c)\,
+          \exp\!\left(\frac{1 - r^2}{2}\right), 
+\label{eq:vortex_du}\\
+\delta v &= +\frac{\beta}{2\pi}\,(x - x_c)\,
+          \exp\!\left(\frac{1 - r^2}{2}\right), 
+\label{eq:vortex_dv}\\
+\delta T &= -\frac{(\gamma - 1)\,\beta^2}{8\gamma\pi^2}\,
+          \exp\!\left(1 - r^2\right),
+\label{eq:vortex_dT}
+\end{align}
+where $r^2 = (x - x_c)^2 + (y - y_c)^2$. The corresponding density 
+and pressure are obtained from the isentropic relations
+\begin{equation}
+\rho = (1 + \delta T)^{\frac{1}{\gamma-1}}, 
+\qquad 
+p   = (1 + \delta T)^{\frac{\gamma}{\gamma-1}},
+\label{eq:vortex_rhop}
+\end{equation}
+which guarantee that the flow exactly satisfies the radial 
+momentum balance $\mathrm{d}p/\mathrm{d}r = \rho\,v_\theta^2/r$ 
+for the Euler equations. Since the vortex is a stationary solution 
+in the frame co-moving with the background flow, the exact solution 
+at any later time is obtained by rigid translation of the initial 
+profile at velocity $(u_\infty, v_\infty)$ with periodic wrapping:
+\begin{equation}
+\mathbf{U}_{\mathrm{ex}}(x, y, t) 
+= \mathbf{U}\bigl((x - u_\infty t)\,,\ 
+                  (y - v_\infty t)\,,\ 0\bigr).
+\label{eq:vortex_exact}
+\end{equation}
+The simulation is advanced to the final time $t_f = 1.0$. Convergence 
+studies are performed on a sequence of successively refined 
+uniform meshes with 
+$N_x = N_y \in \{16, 32, 64, 128, 256\}$. The $L^2$ 
+errors for each conservative variable $(\rho, \rho u, E)$ are 
+reported in Table~\ref{tab:vortex_5pt}. The empirical convergence 
+rates approach the expected second order as the mesh is refined, confirming the 
+second-order accuracy of the scheme.
+
+\begin{table}[htbp]
+\centering
+\caption{Isentropic vortex: $L^2$ errors and empirical convergence 
+rates for the conservative variables $(\rho, \rho u, E)$. HLLEM flux, minmod TVD 
+reconstruction, adaptive $\varepsilon$, $\mathrm{CFL} = 0.9$, final 
+time $t_f = 1.0$.}
+\label{tab:vortex_5pt}
+\begin{tabular}{ccccccc}
+\toprule
+$N_x = N_y$ & $L^2(\rho)$    & $\mathcal{O}(\rho)$
+& $L^2(\rho u)$  & $\mathcal{O}(\rho u)$
+& $L^2(E)$       & $\mathcal{O}(E)$ \\
+\midrule
+16  & $1.174 \times 10^{-1}$ & ---  & $2.556 \times 10^{-1}$ & ---  & $6.008 \times 10^{-1}$ & ---  \\
+32  & $2.930 \times 10^{-2}$ & 2.00 & $6.725 \times 10^{-2}$ & 1.93 & $1.508 \times 10^{-1}$ & 1.99 \\
+64  & $6.604 \times 10^{-3}$ & 2.15 & $1.570 \times 10^{-2}$ & 2.10 & $3.391 \times 10^{-2}$ & 2.15 \\
+128 & $1.564 \times 10^{-3}$ & 2.08 & $3.765 \times 10^{-3}$ & 2.06 & $8.034 \times 10^{-3}$ & 2.08 \\
+256 & $3.826 \times 10^{-4}$ & 2.03 & $9.260 \times 10^{-4}$ & 2.02 & $1.971 \times 10^{-3}$ & 2.03 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+
+
+
+
+\subsection{1D Riemann problem tests}
+
+In this section, we assess the shock-capturing capability of the proposed 
+$\varepsilon$-IMEX scheme by means of a set of classical one-dimensional Riemann 
+problems for the compressible Euler equations. These test cases involve 
+discontinuous initial data and give rise to a variety of wave structures, 
+including shock waves, rarefaction waves, and contact discontinuities 
+\cite{Toro2009}. The benchmark problems RP1--RP4 are widely used in the 
+literature~\cite{BOSCHERI2020109486,DumbserCasulli2016,BoscheriPareschi2021,FVVEM} 
+and provide a comprehensive assessment in the presence of strong nonlinear wave 
+interactions. For all tests the initial 
+condition consists of two constant states $\mathbf{W}_L = [\rho_L, u_L, p_L]^T$ 
+and $\mathbf{W}_R = [\rho_R, u_R, p_R]^T$ separated by a discontinuity at $x_0$, 
+on the domain $x \in [0,1]$ discretised with a uniform mesh of $200$ cells. The 
+initial states are reported in Table~\ref{tab:riemann_tests}.
+
+\begin{table}[h]
+\centering
+\caption{Initial conditions for the Euler Riemann test problems on the domain $[0,1]$.}
+\label{tab:riemann_tests}
+\begin{tabular}{ccccccccc}
+\toprule
+Test & $\rho_L$ & $u_L$ & $p_L$ & $\rho_R$ & $u_R$ & $p_R$ & $x_0$ & $t_{out}$ \\
+\midrule
+\textit{RP1} & 1.0 &  0.0       & 1.0    & 0.125 &  0.0       & 0.1  & 0.5 & 0.20  \\
+\textit{RP2} & 1.0 & $-1.0$     & 0.4    & 1.0   &  1.0       & 0.4  & 0.5 & 0.15  \\
+\textit{RP3} & 0.445 & 0.698    & 3.528  & 0.5   &  0.0       & 0.571 & 0.5 & 0.14 \\
+\textit{RP4} & 1.0 & $-19.59745$ & 1000.0 & 1.0  & $-19.59745$ & 0.01 & 0.8 & 0.012 \\
+\textit{RP5} & $1.0$ & $2.0$ & $0.1$ & $1.0$ & $-2.0$ & $0.1$ & $0.5$ & $0.8$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+We first consider RP1--RP4. The numerical results in Fig.~\ref{fig:resultofRPs} 
+are obtained with the proposed $\varepsilon$-IMEX scheme and the standard IMEX 
+scheme, and are compared against second-order exact solutions computed on a refined mesh of 
+$10000$ cells. Here, by standard IMEX we refer to the classical 
+Toro--Vázquez-based semi-implicit configuration, in which the splitting 
+parameter is fixed to $\varepsilon \equiv 0$. The explicit sub-system of the 
+standard IMEX scheme is closed with the Rusanov flux for RP1--RP3 and with the 
+GLF flux for RP4; for the latter, which involves two very strong shocks, the 
+local Rusanov dissipation is insufficient and the computation breaks down, so 
+that the larger uniform dissipation of the GLF flux is required. The proposed 
+scheme accurately reproduces the wave structures of all four cases, including 
+sharp shock fronts and contact discontinuities, and produces visibly sharper 
+contact profiles than the standard IMEX baseline, confirming its lower numerical 
+dissipation. In semi-implicit pressure-based schemes the shocks are captured by the implicit 
+pressure solver, which typically requires additional stabilisation to suppress 
+overshoots and oscillations~\cite{DumbserCasulli2016}; in the present scheme the 
+adaptive splitting drives $\varepsilon \to 1$ in the high-Mach regions surrounding 
+the shocks, so that the shocks are captured by the upwind HLLEM flux of the 
+explicit sub-system.
+
+\begin{figure}
+    \centering
+    \begin{minipage}{0.31\linewidth}
+        \includegraphics[width=\linewidth]{figs/test1_density.png}
+    \end{minipage}\hspace{0.02\linewidth}%
+    \begin{minipage}{0.31\linewidth}
+        \includegraphics[width=\linewidth]{figs/test1_pressure.png}
+    \end{minipage}
+
+    \vspace{0.5em}
+
+    \begin{minipage}{0.31\linewidth}
+        \includegraphics[width=\linewidth]{figs/test2_density.png}
+    \end{minipage}\hspace{0.02\linewidth}%
+    \begin{minipage}{0.31\linewidth}
+        \includegraphics[width=\linewidth]{figs/test2_pressure.png}
+    \end{minipage}
+
+    \vspace{0.5em}
+
+    \begin{minipage}{0.31\linewidth}
+        \includegraphics[width=\linewidth]{figs/test3_density.png}
+    \end{minipage}\hspace{0.02\linewidth}%
+    \begin{minipage}{0.31\linewidth}
+        \includegraphics[width=\linewidth]{figs/test3_pressure.png}
+    \end{minipage}
+
+    \vspace{0.5em}
+
+    \begin{minipage}{0.31\linewidth}
+        \includegraphics[width=\linewidth]{figs/test4_density.png}
+    \end{minipage}\hspace{0.02\linewidth}%
+    \begin{minipage}{0.31\linewidth}
+        \includegraphics[width=\linewidth]{figs/test4_pressure.png}
+    \end{minipage}
+
+    \caption{Numerical results for the Riemann problems RP1--RP4 obtained using 
+    the new $\varepsilon$-IMEX scheme (blue points), standard IMEX (red points; 
+    Rusanov flux for RP1--RP3, GLF flux for RP4) and exact solutions (black 
+    line).}
+    \label{fig:resultofRPs}
+\end{figure}
+
+We now turn to RP5. Two uniform streams of equal density and pressure approach 
+the centre of the domain at equal and opposite supersonic velocities and collide 
+head-on, producing a high-density, high-pressure plateau bounded by two 
+outward-moving shocks, with a stationary contact discontinuity at the centre. 
+Because the collision is symmetric, the plateau is brought almost to rest while 
+its pressure and sound speed are raised, forming a low-Mach region embedded 
+between two strongly compressible zones. 
+Fig.~\ref{fig:twoshocks} reports the density (left) and pressure (right) 
+profiles, computed with the standard IMEX scheme closed with the Rusanov and GLF 
+fluxes~\eqref{eq:rusanov}--\eqref{eq:smax_global} and with the proposed 
+$\varepsilon$-IMEX scheme using the HLLEM flux~\eqref{eq:hllem}.
+
+The standard IMEX scheme with Rusanov dissipation performs 
+poorly: the scalar dissipation is estimated cell by cell from the local wave 
+speeds and is insufficient to control the strong shock interaction, producing a 
+spurious oscillatory structure across the plateau, most visibly in the density. 
+Replacing the local estimate by the global maximum wave speed (GLF) removes the 
+oscillations, the uniformly larger dissipation being precisely what this 
+shock-dominated configuration requires. The proposed $\varepsilon$-IMEX scheme 
+with the HLLEM flux is likewise robust and recovers the correct post-collision 
+state without the large-scale oscillations of the Rusanov solution, while 
+treating the entire low-Mach plateau implicitly; a small localised overshoot 
+remains at the central contact, a feature well documented also for explicit 
+Godunov-type schemes~\cite{Toro2009}. This test thus demonstrates the 
+robustness of the $\varepsilon$-IMEX scheme in a configuration where strongly 
+compressible and low-Mach regions coexist.
+
+\begin{figure}
+\centering
+    \begin{minipage}{0.31\linewidth}
+        \includegraphics[width=\linewidth]{figs/two_shocks_density.png}
+    \end{minipage}
+    \hspace{0.02\linewidth}%
+    \begin{minipage}{0.31\linewidth}
+        \includegraphics[width=\linewidth]{figs/two_shocks_pressure.png}
+    \end{minipage}
+\caption{RP5 (two colliding shocks) at the final time. Left: density. Right: 
+pressure. Both are obtained with the standard IMEX scheme using the Rusanov (red points) and 
+GLF (green points) fluxes and with the proposed $\varepsilon$-IMEX scheme using the HLLEM flux (blue points), 
+compared against the exact solution (black line).}
+\label{fig:twoshocks}
+\end{figure}
+
+
+
+
+
+
+
+
+
+\subsection{Woodward--Colella blast wave test}
+The Woodward--Colella blast wave problem~\cite{WoodwardColella1984} is considered to assess the ability of the scheme to resolve strong shock interactions. This test involves the evolution of a one-dimensional flow with large pressure discontinuities, leading to the formation of multiple interacting shock waves, contact discontinuities, and rarefaction waves.
+
+The computational domain is given by $x \in [0,1]$, with reflective boundary conditions imposed at both ends. The initial conditions are defined as
+\[
+(\rho, u, p) =
+\begin{cases}
+(1,\, 0,\, 1000), & 0 \le x < 0.1, \\
+(1,\, 0,\, 0.01), & 0.1 \le x < 0.9, \\
+(1,\, 0,\, 100), & 0.9 \le x \le 1.
+\end{cases}
+\]
+The ratio of specific heats is set to $\gamma = 1.4$, and the solution is evolved up to $t = 0.038$ on a uniform mesh of $3000$ cells with $\mathrm{CFL} = 0.4$.
+
+This problem is particularly challenging due to the presence of strong shock interactions: a very strong shock wave with shock Mach number $M = 198$ emerges from the left discontinuity, and during the time interval considered multiple wave–wave and wave–boundary interactions take place. It therefore provides a stringent benchmark for evaluating the robustness, resolution, and numerical dissipation of high-resolution schemes.
+
+
+
+\begin{figure}
+        \centering
+        \includegraphics[width=0.4\linewidth]{figs/WoodwardColella.png}
+        \includegraphics[width=0.4\linewidth]{figs/WoodwardColella_epsilon.png}
+        \caption{Numerical solution for density (left) and corresponding distribution of the local splitting parameter $\varepsilon$ (right) of the Woodward--Colella blast wave test. In the left panel, the black solid line is the reference solution and the blue dots are the $\varepsilon$-IMEX solution.}
+         \label{fig:woodward_colella}
+\end{figure}
+
+The numerical results obtained with the proposed $\varepsilon$-IMEX scheme 
+are shown in Fig.~\ref{fig:woodward_colella}. The density profile (left) is 
+compared against a high-resolution reference solution and shows excellent 
+agreement: the multiple shock waves, contact discontinuities, and 
+rarefaction interactions characteristic of this benchmark are accurately 
+captured, with no visible spurious oscillations. The corresponding 
+distribution of the local parameter $\varepsilon$ (right) demonstrates the 
+adaptive nature of the method: $\varepsilon$ grows larger in regions 
+of strong compressibility, where the flux is treated essentially explicitly, while it decreases in smoother regions, allowing the implicit 
+sub-system to be activated. This confirms that the proposed splitting 
+correctly identifies the local flow regime, even under such severe 
+shock-dominated conditions.
+\subsection{Colliding pulses test}
+
+The weakly compressible colliding pulses problem, originally proposed 
+by Klein~\cite{klein1995} and used here in the dimensional form of~\cite{IampietroEtAl2020}, 
+is considered to assess the ability of the proposed scheme to resolve 
+smooth but fast acoustic waves at low Mach number. 
+The solution consists of two symmetric long-wavelength acoustic pulses 
+propagating towards each other and interacting nonlinearly, providing a 
+stringent benchmark for the dissipation properties of low-diffusion 
+all-Mach schemes. The fluid is assumed to obey an ideal-gas equation 
+of state with $\gamma = 1.4$.
+
+The non-dimensional initial conditions are given by
+\begin{equation}
+\begin{aligned}
+\bar{\rho}(x,0) 
+  &= \bar{\rho}_0 + \frac{M_{\mathrm{ref}}^0}{2}\,\bar{\rho}_1
+     \left(1 - \cos\!\left(\frac{2\pi x}{L}\right)\right), 
+  && \bar{\rho}_0 = 0.955,\ \bar{\rho}_1 = 2,\\[4pt]
+\bar{u}(x,0) 
+  &= -\frac{\bar{u}_0}{2}\,\mathrm{sgn}(x)
+     \left(1 - \cos\!\left(\frac{2\pi x}{L}\right)\right), 
+  && \bar{u}_0 = 2\sqrt{\gamma},\\[4pt]
+\bar{p}(x,0) 
+  &= \bar{p}_0 + \frac{M_{\mathrm{ref}}^0}{2}\,\bar{p}_1
+     \left(1 - \cos\!\left(\frac{2\pi x}{L}\right)\right), 
+  && \bar{p}_0 = 1,\ \bar{p}_1 = 2\gamma,
+\end{aligned}
+\end{equation}
+where $M_{\mathrm{ref}}^0 = 1/11 \approx 9.1\times 10^{-2}$ is the 
+reference Mach number. The computational domain is 
+$\Omega = [-L, L]$ with $L = 2/M_{\mathrm{ref}}^0$, so that the 
+first-order pulses evolve on a long spatial scale 
+$\xi = M_{\mathrm{ref}}^0\, x$. Periodic boundary conditions are 
+imposed at $x = \pm L$.
+\begin{figure}
+        \centering
+        \includegraphics[width=0.4\linewidth]{figs/CollidingPulsesmiddle.png}
+        \includegraphics[width=0.4\linewidth]{figs/CollidingPulsesfinal.png}
+        \caption{Colliding pulses test. Pressure profiles during pulse interaction:
+  (Left) just after the pulses superpose at $t = 3.78 \times 10^{-1}\,\mathrm{s}$;
+  (Right) once the pulses have separated again at $t = 8.41 \times 10^{-1}\,\mathrm{s}$. The black dashed line shows the initial condition, the black solid line the reference solution, and the blue dots the $\varepsilon$-IMEX solution.}
+  \label{fig:colliding_pulses}
+\end{figure}
+Following~\cite{IampietroEtAl2020}, the dimensional fields are 
+recovered through the reference quantities 
+$\rho_{\mathrm{ref}}^0 = 1\ \mathrm{kg\,m^{-3}}$, 
+$u_{\mathrm{ref}}^0 = 1\ \mathrm{m\,s^{-1}}$, 
+$p_{\mathrm{ref}}^0 
+   = \frac{\rho_{\mathrm{ref}}^0\,\bar{\rho}_0}{\gamma}
+     \left(\frac{u_{\mathrm{ref}}^0\,\bar{u}_0}{M_{\mathrm{ref}}^0}\right)^{\!2}$,
+so that the reference pressure is fixed by requiring the maximum 
+initial Mach number of the flow to be of order $M_{\mathrm{ref}}^0$. 
+The dimensional initial conditions then read 
+$\rho(x,0) = \rho_{\mathrm{ref}}^0\,\bar{\rho}(x,0)$, 
+$u(x,0) = u_{\mathrm{ref}}^0\,\bar{u}(x,0)$, and 
+$p(x,0) = p_{\mathrm{ref}}^0\,\bar{p}(x,0)$. The simulation is performed on a uniform mesh of $2000$ cells, and the solution is examined at the two output times $t = 0.378$ and $t = 0.841$, corresponding respectively to the instant just after the two pulses superpose and to the stage after they have separated again. A reference solution computed on a refined mesh of $10000$ cells with a second-order HLLEM flux is used for comparison.
+
+
+
+The numerical results obtained with the proposed $\varepsilon$-IMEX 
+scheme are reported in Fig.~\ref{fig:colliding_pulses}, where the 
+pressure profile normalised by $p_{\mathrm{ref}}^0$ is compared 
+against a high-resolution reference solution. Excellent agreement is 
+observed at both output times: the superposed long-wavelength pulses 
+are reproduced without visible damping at $t = 0.378$, and the sharp pressure features generated by the 
+nonlinear pulse interaction are accurately captured once the pulses 
+have separated ($t = 0.841$). This confirms the low-dissipation 
+behaviour of the proposed scheme in the weakly compressible regime.
+
+
+\subsection{Two-dimensional explosion test}
+\label{sec:explosion}
+
+We now assess the proposed scheme on the classical two-dimensional 
+explosion problem of Toro~\cite{Toro2009}. The computational domain is the square $[0, 2] \times [0, 2]$, and the 
+initial condition consists of two constant states separated by a circular 
+discontinuity of radius $R = 0.4$ centred at $(x_c, y_c) = (1, 1)$:
+\begin{equation}
+(\rho, u, v, p) = 
+\begin{cases}
+(1.0,\; 0,\; 0,\; 1.0),   & \text{if } \sqrt{(x - x_c)^2 + (y - y_c)^2} \leq R, \\
+(0.125,\; 0,\; 0,\; 0.1), & \text{otherwise}.
+\end{cases}
+\label{eq:explosion_ic}
+\end{equation}
+The resulting flow develops three distinctive wave structures propagating 
+in the radial direction: an outward-moving circular shock wave, an 
+outward-moving circular contact discontinuity, and an inward-moving 
+rarefaction wave that converges towards the centre of the domain. The 
+square domain is discretised on a uniform Cartesian grid of 
+$400 \times 400$ cells, transmissive boundary conditions are imposed on 
+all sides, the CFL coefficient is set to $0.4$, and the simulation is 
+run until the final time $T_{\text{out}} = 0.25$. A reference solution is obtained by exploiting the 
+radial symmetry of the problem and solving the one-dimensional Euler 
+equations with a cylindrical geometric source term on a highly refined 
+mesh of $5000$ cells using a second-order Godunov-type scheme based on the exact Riemann solver; we refer to~\cite{Toro2009,TavelliDumbser2017} 
+for further details on this procedure.
+
+The numerical results obtained with the proposed 
+$\varepsilon$-IMEX scheme are reported in Fig.~\ref{fig:2D_explosion}, 
+where the density and pressure surface plots are shown together with 
+the cell-centre values along the lineout $y = y_c$, plotted against 
+$r = |x - x_c|$ and compared with the 
+one-dimensional reference solution. The scheme captures the outgoing 
+shock and contact discontinuity sharply, resolves the inward-moving 
+rarefaction wave without spurious oscillations, and preserves the radial 
+symmetry of the solution, as seen in the surface plots. 
+
+
+To further investigate the behaviour of the $\varepsilon$-IMEX scheme, we plot in
+Fig.~\ref{fig:explosion_eps} the local Mach number and the splitting parameter
+$\varepsilon^x$ at the final time. The Mach number field shows that this test contains
+all flow regimes simultaneously: the gas ahead of the shock and in the core
+$r \lesssim 0.1$ is still at rest, the flow between the contact discontinuity and the
+shock is subsonic, and inside the contact the gas accelerated by the rarefaction
+becomes supersonic. The splitting parameter follows this Mach number distribution:
+$\varepsilon^x \approx 1$ in the high-Mach region between the rarefaction and the
+shock, where the scheme reduces to an explicit Godunov method with the HLLEM flux, and
+$\varepsilon^x \approx 0$ in the quiescent gas ahead of the shock and in the low-Mach
+core, where the pressure flux is treated implicitly. Since $\varepsilon^x \approx 1$ up
+to the shock front, where it drops to zero within a few cells, the shock is captured by
+the explicit HLLEM flux rather than by the central discretisation of the implicit
+pressure equation, consistent with the sharp and oscillation-free shock in
+Fig.~\ref{fig:2D_explosion}. The splitting parameter thus identifies the local flow
+regime automatically.
+
+\begin{figure}
+    \centering
+    \includegraphics[width=0.85\linewidth]{figs/explosion.png}
+     \caption{Numerical results for the two-dimensional explosion test obtained with the
+    proposed second-order $\varepsilon$-IMEX scheme. Top row: density. Bottom row: pressure. Left column:
+    three-dimensional surface plot of the computed solution. Right column: cell-centre values
+    along the lineout $y = y_c$ (open circles) compared with the one-dimensional radial reference solution (solid line).}
+    \label{fig:2D_explosion}
+\end{figure}
+
+\begin{figure}
+    \centering
+    \begin{minipage}{0.45\linewidth}
+        \includegraphics[width=\linewidth]{figs/explosion_mach.png}
+    \end{minipage}\hspace{0.02\linewidth}%
+    \begin{minipage}{0.45\linewidth}
+        \includegraphics[width=\linewidth]{figs/explosion_epsilon_x.png}
+    \end{minipage}
+    \caption{Two-dimensional explosion test at $T_{\mathrm{out}} = 0.25$: local Mach number $M$ (left) and splitting parameter $\varepsilon^x$ at the $x$-interfaces (right).}
+    \label{fig:explosion_eps}
+\end{figure}
+
+\subsection{Two-dimensional Riemann problem tests}
+\label{sec:2D_riemann}
+
+We now consider four two-dimensional Riemann problems, whose initial 
+conditions are given by
+\begin{equation}
+\label{eq:2DRiemannIC}
+(\rho,u,v,p) = 
+\begin{cases}
+(\rho_1,u_1,v_1,p_1), & \text{if } x > x_0 \,\wedge\, y > y_0, \\
+(\rho_2,u_2,v_2,p_2), & \text{if } x \leq x_0 \,\wedge\, y > y_0, \\
+(\rho_3,u_3,v_3,p_3), & \text{if } x \leq x_0 \,\wedge\, y \leq y_0, \\
+(\rho_4,u_4,v_4,p_4), & \text{if } x > x_0 \,\wedge\, y \leq y_0.
+\end{cases}
+\end{equation}
+A comprehensive description of two-dimensional Riemann problems for the 
+compressible Euler equations, together with their classification into a 
+finite set of canonical configurations, can be found in the seminal works 
+of Schulz-Rinne~\cite{SchulzRinne1993} and Lax and Liu~\cite{LaxLiu1998}, 
+and in the more recent contribution of Kurganov and 
+Tadmor~\cite{KurganovTadmor2002}. The four configurations selected for 
+the present study, hereafter denoted by C.3, C.4, C.5, and C.6, follow 
+the standard numbering convention adopted in these references and are 
+chosen so as to span a representative variety of wave interactions: 
+configurations C.3 and C.4 feature four interacting shock waves, while 
+configurations C.5 and C.6 involve four contact discontinuities. 
+The corresponding initial states $(\rho_i, u_i, v_i, p_i)$, for 
+$i = 1,\ldots,4$, together with the final output time $T_{\mathrm{out}}$, 
+are reported in Table~\ref{tab:2D_riemann_IC}.
+
+The computational domain is given by $[-0.5, 0.5] \times [-0.5, 0.5]$ 
+and is discretised on a uniform Cartesian grid of $800 \times 800$ cells. 
+The initial discontinuity is located at $(x_0, y_0) = (0,0)$ for all 
+configurations, with the exception of C.3, for which it is placed at 
+$(x_0, y_0) = (0.3, 0.3)$ in order to accommodate the asymmetric wave 
+pattern within the domain. The CFL coefficient is set to $0.4$ for 
+configurations C.4, C.5, and C.6, and reduced to $0.3$ for C.3 due to 
+its stronger shock interactions. The 
+numerical results obtained with the proposed second-order $\varepsilon$-IMEX 
+scheme are reported in Fig.~\ref{fig:2D_riemann}, where surface plots 
+of the density at the final time are shown for all four configurations. 
+The results display sharp resolution of shocks, contacts, and shear 
+layers, with no spurious oscillations, and are in excellent agreement 
+with the high-resolution reference solutions reported in the 
+literature~\cite{KurganovTadmor2002}. 
+\begin{table}[htbp]
+  \centering
+  \caption{Initial conditions for the four two-dimensional Riemann problems
+           (configurations C.3--C.6). Each quadrant Q$i$ corresponds to the
+           constant state $(\rho_i,u_i,v_i,p_i)$ in~\eqref{eq:2DRiemannIC}.}
+  \label{tab:2D_riemann_IC}
+  \renewcommand{\arraystretch}{1.15}
+  \setlength{\tabcolsep}{8pt}
+  \begin{tabular}{c l cccc}
+    \toprule
+    Quadrant & State & C.3 & C.4 & C.5 & C.6 \\
+    \midrule
+    \multirow{4}{*}{Q1 ($x>x_0,\, y>y_0$)}
+      & $\rho_1$ & 1.5    & 1.1    & 1.0   & 1.0   \\
+      & $u_1$    & 0.0    & 0.0    & $-0.75$ & 0.75  \\
+      & $v_1$    & 0.0    & 0.0    & $-0.5$  & $-0.5$ \\
+      & $p_1$    & 1.5    & 1.1    & 1.0   & 1.0   \\
+    \midrule
+    \multirow{4}{*}{Q2 ($x\leq x_0,\, y>y_0$)}
+      & $\rho_2$ & 0.5323 & 0.5065 & 2.0   & 2.0   \\
+      & $u_2$    & 1.206  & 0.8939 & $-0.75$ & 0.75  \\
+      & $v_2$    & 0.0    & 0.0    & 0.5   & 0.5   \\
+      & $p_2$    & 0.3    & 0.35   & 1.0   & 1.0   \\
+    \midrule
+    \multirow{4}{*}{Q3 ($x\leq x_0,\, y\leq y_0$)}
+      & $\rho_3$ & 0.138  & 1.1    & 1.0   & 1.0   \\
+      & $u_3$    & 1.206  & 0.8939 & 0.75  & $-0.75$ \\
+      & $v_3$    & 1.206  & 0.8939 & 0.5   & 0.5   \\
+      & $p_3$    & 0.029  & 1.1    & 1.0   & 1.0   \\
+    \midrule
+    \multirow{4}{*}{Q4 ($x>x_0,\, y\leq y_0$)}
+      & $\rho_4$ & 0.5323 & 0.5065 & 3.0   & 3.0   \\
+      & $u_4$    & 0.0    & 0.0    & 0.75  & $-0.75$ \\
+      & $v_4$    & 1.206  & 0.8939 & $-0.5$  & $-0.5$ \\
+      & $p_4$    & 0.3    & 0.35   & 1.0   & 1.0   \\
+    \midrule
+    \multicolumn{2}{c}{Final time $T_{\mathrm{out}}$}
+            & 0.8    & 0.25   & 0.23  & 0.3   \\
+    \bottomrule
+  \end{tabular}
+\end{table}
+
+
+
+\begin{figure}
+    \centering
+    \begin{minipage}{0.45\linewidth}
+        \includegraphics[width=\linewidth]{figs/result_C3.png}
+    \end{minipage}\hspace{0.02\linewidth}%
+    \begin{minipage}{0.45\linewidth}
+        \includegraphics[width=\linewidth]{figs/result_C4.png}
+    \end{minipage}
+
+    \vspace{0.5em}
+
+    \begin{minipage}{0.45\linewidth}
+        \includegraphics[width=\linewidth]{figs/result_C5.png}
+    \end{minipage}\hspace{0.02\linewidth}%
+    \begin{minipage}{0.45\linewidth}
+        \includegraphics[width=\linewidth]{figs/result_C6.png}
+    \end{minipage}
+
+    \caption{Numerical results for the two-dimensional Riemann problems C.3, C.4, C.5, and C.6 obtained using the proposed $\varepsilon$-IMEX scheme.}
+    \label{fig:2D_riemann}
+\end{figure}
+
+
+
+
+
+
+\subsection{Smooth acoustic wave test}
+
+To further assess the performance of the proposed $\varepsilon$-IMEX scheme in the weakly compressible regime, we consider the smooth acoustic wave problem introduced by Tavelli and Dumbser~\cite{TavelliDumbser2017}. This test is characterised by a low effective Mach number and involves the propagation of an acoustic disturbance without the presence of shocks or discontinuities.
+
+
+The computational domain is given by $[0,4] \times [0,4]$ with periodic boundary conditions imposed in both directions, discretised with $256 \times 256$ cells and CFL $= 0.4$. The numerical results are compared against a reference solution computed as described in Section~\ref{sec:explosion}.
+This test is particularly suitable for evaluating the behaviour of 
+numerical schemes in the low-Mach number limit, where acoustic waves 
+propagate much faster than the material velocity and numerical 
+dissipation can significantly affect the amplitude and shape of the 
+solution. In this regime, the proposed $\varepsilon$-IMEX formulation 
+removes the restrictive acoustic CFL constraint by treating the pressure 
+contribution implicitly, while retaining an explicit discretisation of 
+the convective dynamics. For finite values of the splitting parameter, 
+the explicit sub-system preserves a non-degenerate characteristic structure, 
+which allows for the accurate propagation of acoustic waves whenever 
+required, thus providing a consistent resolution of both 
+slow material transport and fast acoustic phenomena within a unified 
+framework.
+
+The initial condition is defined as
+\[
+\rho(x,y,0) = 1, \quad u(x,y,0) = v(x,y,0) = 0, \quad p(x,y,0) = 1 + \exp(-\alpha r^2),
+\]
+where $\alpha = 40$ and
+\[
+r = \sqrt{(x - 2)^2 + (y - 2)^2}.
+\]
+
+
+
+\begin{figure}
+    \centering
+    \includegraphics[width=1\linewidth]{figs/acoustic_combined.png}
+    \caption{Numerical solution of the smooth acoustic wave problem obtained with the $\varepsilon$-IMEX scheme. The left panel shows the Mach number distribution, whereas the middle and right panels respectively show the density and pressure profiles along a one-dimensional cut in the $x$-direction. In both the middle and right panels, the black solid line is the reference solution and the blue dots are the $\varepsilon$-IMEX solution.}
+    \label{fig:acoustic_wave}
+\end{figure}
+
+The numerical results obtained with the proposed $\varepsilon$-IMEX 
+scheme are reported in Fig.~\ref{fig:acoustic_wave}. The Mach number 
+distribution (left) clearly shows the concentric circular fronts of 
+the radial acoustic wave, while the density and pressure profiles 
+(middle and right) along a one-dimensional cut in the $x$-direction 
+are in excellent agreement with the reference solution, with no 
+visible phase lag or amplitude damping. The radial symmetry of the 
+wave is well preserved on the Cartesian grid, confirming the low 
+numerical dissipation of the scheme in the weakly compressible regime.
+
+\subsection{Double shear layer}
+
+We consider a modified version of the classical double shear layer 
+problem, originally introduced by Bell et al.~\cite{doubleshear}, to 
+assess the capability of the proposed $\varepsilon$-IMEX scheme in 
+resolving vortex-dominated flows in the low-Mach number regime.
+The initial flow field consists of two horizontal shear layers of 
+finite thickness, characterised by strong velocity gradients and 
+perturbed by a small transverse velocity. The initial condition is 
+given by
+\begin{equation}
+\rho(x,y,0) = 1,
+\end{equation}
+\begin{equation}
+u(x,y,0) =
+\begin{cases}
+\tanh\!\big(\rho_s\,(y - 0.25)\big), & y \le 0.5, \\
+\tanh\!\big(\rho_s\,(0.75 - y)\big), & y > 0.5,
+\end{cases}
+\end{equation}
+\begin{equation}
+v(x,y,0) = \delta\,\sin(2\pi x), \qquad
+p(x,y,0) = \frac{10^{5}}{\gamma},
+\end{equation}
+where $\rho_s = 30$ controls the thickness of the shear layers (not to 
+be confused with the density) and $\delta = 0.05$ is the perturbation 
+amplitude. The reference pressure $p = 10^{5}/\gamma$ together with 
+the unit-magnitude velocity field yields a maximum Mach number of 
+approximately $M \approx 3\times 10^{-3}$, placing this test firmly in 
+the weakly compressible regime.
+
+In contrast to the original formulation, which includes a small physical 
+viscosity to regularise the shear layers, here we consider the purely 
+inviscid case described by the compressible Euler equations. This choice 
+makes the development of small-scale vortical structures fully governed 
+by the numerical dissipation of the scheme, providing a stringent test 
+for low-diffusion solvers.
+
+The computational domain $[0,1]\times[0,1]$ is discretised with a 
+uniform mesh of $256\times 256$ cells, with periodic boundary conditions 
+imposed in both directions. The simulation is performed with 
+$\mathrm{CFL} = 0.4$ and 
+the solution is evolved up to $t = 1.8$. The numerical results are shown in Fig.~\ref{fig:double_shear}, which 
+reports the $z$-component of the vorticity field at three 
+representative times. The transverse perturbation triggers the 
+roll-up of the two shear layers ($t = 0.8$), leading to a 
+well-developed Kelvin--Helmholtz pattern at $t = 1.2$, and to fully 
+nonlinear large-scale vortices at $t = 1.8$, all resolved without 
+spurious oscillations or grid-aligned artefacts. Although no 
+reference solution is available in the inviscid case, the development 
+of the instability is qualitatively consistent with the results 
+reported in the literature~\cite{doubleshear}, and the persistence of 
+small-scale vortical features at $M \approx 3\times 10^{-3}$ confirms 
+the low numerical dissipation of the proposed scheme in the 
+weakly compressible regime.
+
+\begin{figure}
+    \centering
+    % \includegraphics[width=0.4\linewidth]{figs/doubleshear0.png}
+    \includegraphics[width=1\linewidth]{figs/doubleshear_vorticity_row.png}
+    \caption{Inviscid double shear layer benchmark. The panels show the $z$-component of the vorticity field obtained with the proposed second-order $\varepsilon$-IMEX scheme at $t = 0.8$ (left), $t = 1.2$ (middle), and $t = 1.8$ (right).}
+\label{fig:double_shear}
+\end{figure} 
+
+\subsection{Gresho vortex}
+\begin{figure}
+    \centering
+    \begin{minipage}{0.35\linewidth}
+        \includegraphics[width=\linewidth]{figs/GV1e-1_u.png}
+    \end{minipage}\hspace{0.02\linewidth}%
+    \begin{minipage}{0.365\linewidth}
+        \includegraphics[width=\linewidth]{figs/GV1e-1.png}
+    \end{minipage}
+
+    \vspace{0.5em}
+
+    \begin{minipage}{0.35\linewidth}
+        \includegraphics[width=\linewidth]{figs/GV1e-2_u.png}
+    \end{minipage}\hspace{0.02\linewidth}%
+    \begin{minipage}{0.365\linewidth}
+        \includegraphics[width=\linewidth]{figs/GV1e-2.png}
+    \end{minipage}
+
+    \vspace{0.5em}
+
+    \begin{minipage}{0.35\linewidth}
+        \includegraphics[width=\linewidth]{figs/GV1e-3_u.png}
+    \end{minipage}\hspace{0.02\linewidth}%
+    \begin{minipage}{0.365\linewidth}
+        \includegraphics[width=\linewidth]{figs/GV1e-3.png}
+    \end{minipage}
+
+    \caption{Gresho vortex problem solved with the $\varepsilon$-IMEX scheme at the final time $t_f = 0.4\pi$ for Mach numbers $M = 10^{-1}$ (top), $M = 10^{-2}$ (middle), and $M = 10^{-3}$ (bottom). Left: stream-traces of the velocity field together with velocity magnitude contour. Right: pressure distribution (blue points) along a one-dimensional cut in the $x$-direction at $y = 0.5$, compared against the exact solution (black lines).}
+    \label{fig:Gresh_vortex}
+\end{figure}
+
+\begin{figure}
+        \centering
+        \includegraphics[width=0.45\linewidth]{figs/GV_40_k.png}
+        \includegraphics[width=0.45\linewidth]{figs/GV_80_k.png}
+        \caption{Time evolution of the total kinetic energy $K$, normalised by its initial value $K_0$, for the Gresho vortex problem. Results are shown for the $\varepsilon$-IMEX scheme (dash-dot lines) and the standard IMEX scheme with $\varepsilon = 0$ and Rusanov flux (dashed lines), on grids of $N_x = N_y = 40$ (left) and $N_x = N_y = 80$ (right). Three Mach numbers are considered: $M = 0.1$ (red), $0.01$ (blue), and $0.001$ (black).}
+  \label{fig:kineticEGV}
+\end{figure}
+
+
+The Gresho vortex problem~\cite{Gresho_vortex} is a well-known stationary solution of the compressible Euler equations and is widely used to assess the performance of numerical methods in the low-Mach number regime. In particular, this test is designed to evaluate the ability of a scheme to preserve a steady vortex without introducing spurious numerical dissipation.
+
+The initial condition is defined in polar coordinates, with $r = \sqrt{(x - x_c)^2 + (y - y_c)^2}$ denoting the radial distance from the vortex centre $(x_c, y_c) = (0.5, 0.5)$. The density is constant, $\rho = 1$, while the azimuthal velocity and the pressure, which balances the centrifugal force, are given by
+\begin{equation}\label{eq:gresho_ic}
+\begin{aligned}
+u_\theta(r) &=
+\begin{cases}
+5r, & 0 \le r < 0.2, \\
+2 - 5r, & 0.2 \le r < 0.4, \\
+0, & r \ge 0.4,
+\end{cases}
+\\[6pt]
+p(r) &=
+\begin{cases}
+p_0 + \dfrac{25}{2} r^2, & 0 \le r < 0.2, \\
+p_0 + \dfrac{25}{2} r^2 + 4\big(1 - 5r - \ln(0.2) + \ln(r)\big), & 0.2 \le r < 0.4, \\
+p_0 - 2 + 4\ln(2), & r \ge 0.4,
+\end{cases}
+\end{aligned}
+\end{equation}
+where $p_0 = \rho/(\gamma M^2)$ is the reference pressure and $M$ the Mach number. The velocity field in Cartesian coordinates follows from $(u,v) = \bigl(u_\theta(r)/r\bigr)\bigl(-(y - y_c),\, x - x_c\bigr)$.
+
+The computational domain is taken as $\Omega = [0.0,1.0]^2$ with Dirichlet boundary conditions, discretised with $80\times80$ cells and CFL = 0.15. The problem is evolved up to a final time $t_f = 0.4 \pi$, and simulations are performed for a range of Mach numbers, namely $M = 10^{-1}$, $10^{-2}$, and $10^{-3}$.
+
+This problem is particularly challenging for low-Mach number schemes, as even small numerical dissipation can lead to a rapid decay of the vortex structure. It therefore provides a stringent benchmark to evaluate whether the proposed $\varepsilon$-IMEX scheme can preserve stationary solutions while remaining accurate in the incompressible limit.
+
+The numerical results obtained with the proposed $\varepsilon$-IMEX scheme are reported in Fig.~\ref{fig:Gresh_vortex}. The left panels display the velocity magnitude contours together with the stream-traces of the velocity field for each Mach number regime, while the right panels show the pressure profile along a one-dimensional cut in the $x$-direction, compared against the exact solution. Excellent agreement is observed across all three Mach numbers: the circular vortex structure and the stream-traces are well preserved, and the pressure profile matches the analytical solution from $M = 10^{-1}$ down to $M = 10^{-3}$.
+
+To quantify the dissipation more precisely, Fig.~\ref{fig:kineticEGV} reports the evolution of the total kinetic energy normalised by its initial value, comparing the proposed $\varepsilon$-IMEX scheme against the standard IMEX scheme on two grids ($\Delta x = \Delta y = 1/40$ and $1/80$) and for $M = 10^{-1}, 10^{-2}, 10^{-3}$. Since the Gresho vortex is a steady-state solution of the incompressible Euler equations, any decay of $K/K_0$ is purely numerical. The $\varepsilon$-IMEX scheme preserves the kinetic energy significantly better than the standard IMEX scheme on both grids and across all Mach numbers. Since $\varepsilon \le 10^{-14}$ throughout the domain for all three Mach numbers, the implicit pressure steps of the two schemes are practically identical, and the improvement stems from the explicit convective flux: in this regime the Einfeldt envelope~\eqref{eq:hllem_speeds} does not contain zero away from points where the normal velocity vanishes, so that the HLLEM flux reduces to the upwind value of the convective flux instead of the Rusanov flux. The $K/K_0$ curves obtained with $\varepsilon$-IMEX remain almost overlapping across the different Mach numbers, confirming that the asymptotic-preserving property of the scheme is retained.
+
+Together with the previous benchmarks, this test confirms that the proposed $\varepsilon$-IMEX scheme delivers a unified all-Mach algorithm---accurate from the strongly compressible to the nearly incompressible regime.
+
+
+
+\section{Conclusions}
+\label{sec:conclusions}
+In this work, we have presented an adaptive implicit-explicit finite 
+volume scheme, hereafter referred to as the $\varepsilon$-IMEX scheme, 
+for the compressible Euler equations across all Mach number regimes. 
+The proposed method is based on a Mach-number dependent flux splitting 
+in the spirit of Toro and V\'azquez, in which a local parameter 
+$\varepsilon$, defined at each cell 
+interface from the Mach-number indicator, continuously 
+partitions the physical flux between an explicit convective sub-system 
+and an implicit pressure sub-system.
+
+The main contributions of the present work can be summarised as 
+follows. First, the adaptive splitting returns the pressure flux to the explicit 
+sub-system wherever the acoustic waves are not stiff. In high-Mach regions the 
+scheme therefore reduces continuously to a fully explicit Godunov-type method, and 
+shocks are captured by an upwind Riemann solver rather than by the central 
+discretisation of the implicit pressure equation, whereas in low-Mach regions the 
+pressure flux remains implicit and the time step is governed by the material 
+velocity. Second, a characteristic analysis of the $\varepsilon$-split convective 
+sub-system shows that it is strictly hyperbolic for any $\varepsilon > 0$, with 
+three distinct eigenvalues that interpolate between the material velocity in the 
+low-Mach limit and the full Euler spectrum in the supersonic regime. This allows a 
+single upwind flux, the HLLEM solver, to be used across the whole transition 
+between the two regimes; besides the upwind treatment of the acoustic waves, its 
+anti-diffusive correction on the linearly degenerate fields reduces the smearing of 
+contact and shear discontinuities relative to scalar-dissipation fluxes. The 
+accuracy, robustness, and resolution of the proposed scheme have been demonstrated 
+on a comprehensive set of one- and two-dimensional benchmarks spanning the 
+near-incompressible regime to strongly supersonic flows, and convergence studies on 
+the isentropic vortex confirm second-order accuracy in space and time. 
+
+Several directions are envisaged for future work. A natural extension 
+is to multi-material and multi-phase flows described by the Baer--Nunziato 
+model, building on recent linearly implicit shock-capturing schemes 
+for compressible two-phase flows at all Mach 
+numbers~\cite{ThomannEtAl_BN_AllMach}. Another promising direction is 
+the extension to the unified first-order hyperbolic Godunov--Peshkov--Romenski 
+(GPR) model of continuum mechanics, for which semi-implicit structure-preserving 
+strategies based on a four-way operator splitting have recently been 
+developed~\cite{GPR_FourSplit}. The extension to the 
+ideal magnetohydrodynamic (MHD) system~\cite{BoscheriThomann2024,DematteEtAl2024} 
+is also of clear interest; in this setting, however, two distinct asymptotic 
+parameters need to be introduced---one controlling the acoustic Mach number 
+and one controlling the Alfvén Mach number---in order to consistently handle 
+both the low-Mach and the low-magnetic-Mach regimes. Finally, the combination 
+with higher-order spatial reconstructions would further reduce numerical 
+dissipation in smooth regions while maintaining sharp shock capturing: WENO 
+reconstructions~\cite{Shu2006} can be employed for the explicit part of the 
+scheme, while high-order finite difference discretisations~\cite{BoscheriPareschi2021} 
+are well suited for the implicit pressure-based sub-system.
+
+
+% Numbered list
+% Use the style of numbering in square brackets.
+% If nothing is used, default style will be taken.
+%\begin{enumerate}[a)]
+%\item 
+%\item 
+%\item 
+%\end{enumerate}  
+
+% Unnumbered list
+%\begin{itemize}
+%\item 
+%\item 
+%\item 
+%\end{itemize}  
+
+% Description list
+%\begin{description}
+%\item[]
+%\item[] 
+%\item[] 
+%\end{description}  
+
+\clearpage %%Remove this from your manuscript
+
+
+
+
+% Uncomment and use as the case may be
+%\begin{theorem} 
+%\end{theorem}
+
+% Uncomment and use as the case may be
+%\begin{lemma} 
+%\end{lemma}
+
+%% The Appendices part is started with the command \appendix;
+%% appendix sections are then done as normal sections
+%% \appendix
+
+
+% To print the credit authorship contribution details
+\printcredits
+
+%% Loading bibliography style file
+% \bibliographystyle{model1-num-names}
+\bibliographystyle{elsarticle-num}
+%\bibliographystyle{cas-model2-names}
+
+% Loading bibliography database
+\bibliography{cas-refs}
+
+% Biography
+%\bio{}
+% Here goes the biography details.
+%\endbio
+
+%\bio{pic1}
+% Here goes the biography details.
+%\endbio
+
+\end{document}
