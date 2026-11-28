@@ -2609,17 +2609,14 @@ The system is integrated with an $s$-stage IMEX Runge--Kutta scheme with explici
 and implicit tableaux $(\tilde{\mathbf A},\tilde{\mathbf b})$ and
 $(\mathbf A,\mathbf b)$, $\tilde{\mathbf b}=\mathbf b$. With
 $\mathbf{U}_E^{1}=\mathbf{U}^{n}$,
-\begin{align}
-\label{eq:stage_E}
-\mathbf{U}_E^{i}&=\mathbf{U}^{n}+\Delta t\sum_{j=1}^{i-1}\tilde a_{ij}\,\mathbf k_j,
-\qquad
-\tilde{\mathbf{U}}_I^{i}=\mathbf{U}^{n}+\Delta t\sum_{j=1}^{i-1}a_{ij}\,\mathbf k_j,\\
-\label{eq:stage_k}
-\mathbf k_i&=\mathcal H\big(\mathbf{U}_E^{i},\ \tilde{\mathbf{U}}_I^{i}+\Delta t\,a_{ii}\,\mathbf k_i\big),
-\qquad 1\le i\le s,
-\end{align}
+\begin{equation}
+\label{eq:stage}
+\mathbf{U}_E^{i}=\mathbf{U}^{n}+\Delta t\sum_{j=1}^{i-1}\tilde a_{ij}\,\mathbf k_j,\quad
+\tilde{\mathbf{U}}_I^{i}=\mathbf{U}^{n}+\Delta t\sum_{j=1}^{i-1}a_{ij}\,\mathbf k_j,\quad
+\mathbf k_i=\mathcal H\big(\mathbf{U}_E^{i},\ \tilde{\mathbf{U}}_I^{i}+\Delta t\,a_{ii}\,\mathbf k_i\big),\quad 1\le i\le s,
+\end{equation}
 and $\mathbf{U}^{n+1}=\mathbf{U}^{n}+\Delta t\sum_ib_i\mathbf k_i$. The implicit
-relation~\eqref{eq:stage_k} is the step described in
+relation in~\eqref{eq:stage} is the step described in
 Section~\ref{sec:implicit}, with $\Delta t\,a_{ii}$ in place of $\Delta t$,
 $\tilde{\mathbf{U}}_I^{i}$ as the state to be updated and $\mathbf{U}_E^{i}$ as
 the old time level: the magnetic predictor is solved for first and the pressure
