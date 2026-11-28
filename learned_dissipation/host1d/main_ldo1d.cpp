@@ -3,13 +3,15 @@
 // methods: hllc1 (explicit Godunov-HLLC), host (upstream first-order IMEX), mec (upstream + MEC correction),
 //          ldo (this prototype).
 // keys: closure=dk|mk  dose=host|lw|lxf|const|ev  a=<level>  cev=<c_E>  evmax=<level>  fct=0|1  ce=0|1
-//       picard=<n>  cfl=<C>  T=<t_end>  out=<file>
+//       jacobi=0|1  warm=0|1  p2cap=0|1  picard=<n>  cfl=<C>  T=<t_end>  gtol=  grestart=  gmaxit=  out=<file>
+// test "noise": periodic uniform flow at M = 1 (rho = u = 1, p = 1/gamma, eps = 1) with 1e-6 random noise.
 // Test set and initial data follow experiments/1d/main1d.cpp of the MEC repository.
 #include <cstdio>
 #include <cstdlib>
 #include <cmath>
 #include <cstring>
 #include <map>
+#include <random>
 #include <string>
 #include <vector>
 #include "ldo1d.hpp"
@@ -78,6 +80,13 @@ int main(int argc, char** argv)
             rho[i] = 0.955 + 0.5 * M * 2.0 * ct; u[i] = -0.5 * u0b * sg * ct; p[i] = PREF + 0.5 * M * PREF * 2.8 * ct;
         }
     }
+    else if (test == "noise") {
+        H.bc = imex1d::BC::periodic; T = 60.0; cfl = 0.9;
+        rho.resize(N); u.resize(N); p.resize(N);
+        std::mt19937 gen(7);
+        std::uniform_real_distribution<double> U(-1.0, 1.0);
+        for (int i = 0; i < N; ++i) { rho[i] = 1.0 + 1e-6 * U(gen); u[i] = 1.0 + 1e-6 * U(gen); p[i] = 1.0 / 1.4 + 1e-6 * U(gen); }
+    }
     else if (test == "blast") {
         N = 2 * Nphys; xlo = 0; xhi = 2; T = 0.038; H.bc = imex1d::BC::periodic;
         rho.assign(N, 1.0); u.assign(N, 0.0); p.resize(N);
@@ -145,6 +154,7 @@ int main(int argc, char** argv)
         P.cons_energy = get("ce", "0") != "0";
         P.jacobi = get("jacobi", "0") != "0";
         P.warm = get("warm", "0") != "0";
+        P.picard2_cap = get("p2cap", "1") != "0";
         imex1d::State S = imex1d::init(rho, u, p, eps);
         ldo1d::Ctx cx;
         steps = ldo1d::run(S, P, T, cx);

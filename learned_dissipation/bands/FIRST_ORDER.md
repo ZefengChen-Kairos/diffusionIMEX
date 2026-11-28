@@ -3,8 +3,8 @@
 Label `bands-first-order`. Everything here is reproduced by
 
 ```
-python learned_dissipation/bands/first_order.py          # sympy proofs, tables, figures, brute-force verification (~6 min)
-python learned_dissipation/bands/first_order.py --quick  # same with fewer random samples (~2.5 min)
+python learned_dissipation/bands/first_order.py          # sympy proofs, tables, figures, brute-force verification (~5 min)
+python learned_dissipation/bands/first_order.py --quick  # same with fewer random samples (~2-3 min)
 g++ -std=c++17 -O2 -Wall -Wextra -I learned_dissipation/bands learned_dissipation/bands/tests/test_bands_first_order.cpp -o /tmp/test_bands_first_order
 /tmp/test_bands_first_order learned_dissipation/bands/tables
 ```
@@ -27,7 +27,7 @@ Files: `first_order.py` (library and `__main__`), `bands_first_order.hpp` (C++17
 | 5 | 2D, s2 = 0: K(nu_x,nu_y) = {mu_x, mu_y >= 0 : mu_x + mu_y <= 1, nu_x^2/mu_x + nu_y^2/mu_y <= 1}, exactly. The same formula holds in d dimensions | proven + verified (2D), spot-checked (3D) |
 | 6 | A box [lo_x,hi_x] x [lo_y,hi_y] is admissible iff hi_x + hi_y <= 1 and nu_x^2/lo_x + nu_y^2/lo_y <= 1. Hence [nu_d nt, 1/2] is stable whenever it is nonempty. The recommended `box_2d` uses lo_d = nu_d nt, hi_d = lo_d + w_d(1 - nt^2), nt = \|nu_x\|+\|nu_y\| | proven + verified |
 | 7 | Coupled linearised first-order IMEX step (implicit pressure subsystem, Picard-converged, collocated 2dx implicit fluxes): spectral radius <= 1 iff the explicit amplification factor g satisfies \|g\| <= 1. So the explicit band is EXACT for the coupled step, for every Mach number, in 1D and 2D, including s2 != 0 | proven + verified |
-| 8 | Production setting, 2 lagged Picard iterations (`imex1.hpp`: `picard = 2`): a thin sliver below mu = 1 is unstable at near-sonic Mach numbers (M >~ 0.85, worst at M = 1) for nu > 0.7709 (1D). In 2D a corner-sum cap of about 0.995 is needed at M ~ 1. Confirmed with the unmodified production code. For M <~ 0.8, and for R_p = 1 or 3 at any M in [1e-6, 1], the whole band is stable | verified numerically (not proven) |
+| 8 | Production setting, 2 lagged Picard iterations (`imex1.hpp`: `picard = 2`): a thin sliver below mu = 1 is unstable at near-sonic Mach numbers (M >~ 0.85, worst at M = 1) for nu > 0.7709 (1D). In 2D a corner-sum cap of about 0.995 is needed at M ~ 1. Confirmed with the unmodified production code. For M <~ 0.8, and for R_p = 1 or 3 at any M in [1e-6, 1], the whole band is stable. All of this is for s2 = 0; with s2 near the ends of its full-band range the R_p = 2 sliver is larger and starts at M ~ 0.7 (Section 5, independent review) | verified numerically (not proven) |
 
 ## 1. Conventions
 
@@ -39,7 +39,7 @@ These are the conventions of the C++ prototype; see also the docstring of `first
   G(phi) = 1 - 2 mu S - i nu sin(phi) [1 + (2/3) s2 S].
 
 * 2D (unsplit forward Euler, direction-by-direction faces, s2 = 0): G = 1 - 2 mu_x S_x - 2 mu_y S_y - i (nu_x sin phi_x + nu_y sin phi_y).
-* Stability means von Neumann stability for frozen coefficients: max over phi of |G| <= 1. For the scalar schemes G^n = G^n is a scalar power, so this is l2 stability for constant coefficients. Section 6 covers variable coefficients and the systems case.
+* Stability means von Neumann stability for frozen coefficients: max over phi of |G| <= 1. For the scalar schemes the n-step symbol is the scalar power G(phi)^n, so this is l2 stability for constant coefficients. Section 6 covers variable coefficients and the systems case.
 
 ## 2. 1D, s2 = 0 (Theorem 1)
 
@@ -82,7 +82,7 @@ The point is a lower edge if 2 S mu < 1 and an upper edge if 2 S mu > 1. Along t
 
   **s2 < 0 edge:** for nu >= nu_A = sqrt((sqrt5-1)/2) = 0.786151 it is the Lax-Wendroff collapse s2_lo = -3(1+sqrt(1-nu^2)) with mu* = nu^2. For nu < nu_A it is the fold nu = mu*(2-3mu*)/(2mu*-1)^{3/2}, s2_lo = 3mu*(1-mu*)/(3mu*-2), mu* in [(sqrt5-1)/2, 2/3). The type change is at a_fold = -(1+sqrt5) and S_A = (1+sqrt5)/4 (sympy). For nu >= nu_A, the band at s2 = s2_lo is the single point {nu^2}. A convexity argument then shows that nothing below s2_lo is feasible.
 
-Brute-force bisection on min_mu Psi reproduces s2_hi(nu) to 10 digits (nu = 0.05 ... 0.99). At the fold point, max|G| - 1 = O(1e-16), and moving s2 outward by 1e-6 gives growth (Section 8).
+In the exploration, a brute-force bisection on min_mu Psi reproduced s2_hi(nu) to 10 digits (nu = 0.05 ... 0.99). The fold points were exactly marginal (max|G| - 1 = O(1e-16)) and moving s2 outward by 1e-6 gave growth. The repo script checks that s2 beyond either edge (by 1e-3 relative) is unstable for every mu (Section 8).
 
 **Algorithm (`band_1d`, identical in Python and C++).**
 
@@ -91,7 +91,7 @@ Brute-force bisection on min_mu Psi reproduces s2_hi(nu) to 10 digits (nu = 0.05
 3. Otherwise compute [s2_lo, s2_hi] and the collapse values mu* by bisection on the monotone fold curves; return empty outside.
 4. For s2 >= 0 (resp. < 0), (mu*_hi, s2) (resp. (mu*_lo, s2)) is admissible by convexity, since it lies on the segment from (mu*, 0) to the collapse point. Starting from this interior point, find the edge of the convex sublevel set {Psi <= 0}. Use Newton from the infeasible side (monotone for a convex function), then a few probing and bisection steps.
 
-The returned edges satisfy Psi <= 0 in floating point, so max|G| <= 1 + O(1e-16). The C++ cost is about 0.5 ns in the closed-form region and about 2-3 microseconds per call otherwise (Section 7).
+The returned edges satisfy Psi <= 0 in floating point, so max|G| <= 1 + O(1e-16). The C++ cost is about 7 ns per call in the closed-form region and about 2 microseconds otherwise (Section 8).
 
 **Representative values** (from `first_order.py`, full table in `tables/first_order_1d_thresholds.json`; s2 = 1 is the MEC dispersion-cancelling value):
 
@@ -133,7 +133,7 @@ The 1D case (mu_y = nu_y = 0) is Theorem 1. The same identity with d terms gives
 
 * The previously sampled box [nu_d nt, 1/2], nt = |nu_x| + |nu_y|, is proven stable whenever it is nonempty (max_d nu_d nt <= 1/2): its lower corner has LW = 1 exactly and its upper corner has sum 1. It is empty for nu_d nt > 1/2, and it excludes the host point when nu_d > 1/2. So it is not usable at high CFL.
 * The per-direction 1D bounds mu_d >= nu_d^2 have LW = 2 and are unstable (growth up to 12%/step, reproduced).
-* **Recommended `box_2d(nu_x, nu_y, w_x = 1/2)`:** lo_d = |nu_d| nt and hi_d = lo_d + w_d (1 - nt^2), with w_y = 1 - w_x. The lower corner is the point of the long-wave curve with the smallest mu_x + mu_y (= nt^2), and the upper corner lies on mu_x + mu_y = 1. This box is exactly inside K for every nt <= 1 and every split w_x in [0,1]. It always contains the host point (nu_d <= hi_d because nu_d <= (1+nt)/2). For nu_y = 0 it gives lo_x = nu_x^2 (the 1D Lax-Wendroff bound), and w_x = 1 recovers the 1D band [nu_x^2, 1] exactly. For nu_d = 0 (stagnation in one direction) it still allows adding dissipation: [0, w_d(1-nt^2)], and [0, 1/2]^2 at full stagnation. For nu_x = nu_y and w = 1/2 it coincides with [nu_d nt, 1/2]. A box with hi_x + hi_y = 1 cannot dominate another such box in both directions, so the split w_x is a genuine design choice (e.g. more room in the shock-normal direction).
+* **Recommended `box_2d(nu_x, nu_y, w_x = 1/2)`:** lo_d = |nu_d| nt and hi_d = lo_d + w_d (1 - nt^2), with w_y = 1 - w_x. The lower corner is the point of the long-wave curve with the smallest mu_x + mu_y (= nt^2), and the upper corner lies on mu_x + mu_y = 1. This box is exactly inside K for every nt <= 1 and every split w_x in [0,1]. With the default split w_x = 1/2 it always contains the host point (nu_d <= hi_d because nu_d <= (1+nt)/2). For a general split it contains the host iff |nu_d|/(1+nt) <= w_d for both directions, i.e. |nu_x|/(1+nt) <= w_x <= 1 - |nu_y|/(1+nt); in particular w_x = 1 with nu_y != 0 excludes it (correction by the independent review; the earlier text said "always"). For nu_y = 0 it gives lo_x = nu_x^2 (the 1D Lax-Wendroff bound), and w_x = 1 recovers the 1D band [nu_x^2, 1] exactly. For nu_d = 0 (stagnation in one direction) it still allows adding dissipation: [0, w_d(1-nt^2)], and [0, 1/2]^2 at full stagnation. For nu_x = nu_y and w = 1/2 it coincides with [nu_d nt, 1/2]. A box with hi_x + hi_y = 1 cannot dominate another such box in both directions, so the split w_x is a genuine design choice (e.g. more room in the shock-normal direction).
 * Robustness for added dissipation: inside the box, mu_d >= nu_d (the part above the host) gives a scheme with nonnegative coefficients and row and column sums 1. With frozen nu this holds for arbitrary face-to-face variation of mu: the coefficient of the downwind neighbour is (mu_face - nu)/2 and of the cell itself 1 - sum over its faces of mu_face/2 >= 1 - hi_x - hi_y >= 0. So the update is an l1, l2 and l-infinity contraction with no frozen-coefficient argument for mu. The same holds in 1D for mu in [nu, 1] with s2 = 0.
 
 **Dispersion in 2D.** Per-direction s2_d in [-3, 0] leaves K unchanged, because |1 + a_d S_d| <= 1 only shrinks |Im G| and the necessary conditions do not involve s2. For s2 > 0 a sufficient condition follows from writing G as the convex combination G = theta G_x + (1-theta) G_y of 1D symbols with Courant numbers nu_d/theta_d. In particular B(theta) = [nu_x^2/theta, theta] x [nu_y^2/(1-theta), 1-theta] with s2_d in [-3, 3/4(1 - (nu_d/theta_d)^2)] is stable. The exact 2D set with s2 > 0 was not computed.
@@ -154,7 +154,7 @@ with g = 1 - D - i nu sin(phi)(1 + aS) the scalar explicit factor, D = 2 mu S, d
 
 Verification: random points of the band with M log-uniform in [1e-6, 1] and s2 over the whole feasible range, stagnation with c dt/dx up to 1e6, 2D at angles 0..90 deg and M = 1 ... 1e-6. A direct conservative-variable 3x3/4x4 eigenvalue computation agrees with the block formula to ~1e-14 for M >= 1e-3 (Section 8). For M << 1e-3 only the block form is used, because the conservative matrices are ill-conditioned (entries ~1/M^2).
 
-**Power-boundedness.** The theorem is the von Neumann (spectral radius) condition. G is non-normal (a 3x3 or 4x4 system), so uniform boundedness of G^n is not implied by it and is not proven here. Numerically, sup_{n <= 2e4} ||G^n||_2 in the (rho, w, P) basis stays O(1) for the sampled cases; see Section 8 for the maximum and for its behaviour as phi -> 0 and phi -> pi.
+**Power-boundedness.** The theorem is the von Neumann (spectral radius) condition. G is non-normal (a 3x3 or 4x4 system), so uniform boundedness of G^n is not implied by it and is not proven here. Numerically, sup_n ||G^n||_2 in the (rho, w, P) basis (n up to 40/eps^2 with phi = eps and pi - eps, eps down to 1e-3, band edges included) is at most 4.67 (M = 1, mu = 1, phi -> pi) and 1.24 for M <= 1e-2. These values come from phi near 0 and pi only. An independent scan over the whole phi range confirms the overall maximum 4.67 (4.668), but for M <= 1e-2 it gives up to 1.40, at nu = 0.99, mu = nu^2, phi = 1.55 (1.40 also at M = 0.1). It saturates as eps -> 0, so there is no secular growth, consistent with a uniformly diagonalisable G (the entropy and acoustic eigenvalues stay separated, proportional to sigma). This is evidence, not a proof.
 
 **Production setting: R_p lagged Picard iterations.** `imex1.hpp` runs `picard = 2`. Each iteration solves for p with h(p^{(k-1)}, rho*) and k(q^{(k-1)}) lagged, and starts from p^{(0)} = p^n and q^{(0)} = q*. The linearised iteration is a scalar recursion in Fourier space:
 
@@ -165,7 +165,18 @@ so p^{n+1} = (1 - kappa^K) p_inf + kappa^{K-1} gamma kappa p^n. This closed form
 * R_p = 1, 3, 4 and the converged iteration: stable on the whole band [nu^2, 1] (nu in [0.02, 0.99], M in [1e-6, 1]; max(rho-1) at round-off).
 * **R_p = 2: unstable in a thin sliver below mu = 1 for nu > 0.770867 at near-sonic Mach numbers** (worst at M = 1, phi ~ 2.9, i.e. wavelength ~2.2 cells). At mu = 1 the growth starts at M ~ 0.97 (nu = 0.8), 0.9 (nu = 0.9) and 0.85 (nu = 0.99), and is zero to round-off for M <= 0.8. So the low-Mach regime the all-Mach scheme targets is unaffected. Largest stable mu (1D): 0.999986 (nu = 0.78), 0.999863 (0.8), 0.999101 (0.85), 0.997860 (0.9), 0.996306 (0.95), 0.994919 (0.99). For nu >= 0.996 even the host mu = nu is unstable at M = 1, and for nu >= 0.998 no mu is stable. In 2D the corner sum has to be capped at all CFL numbers when M ~ 1; the worst case is grid-aligned flow with all extra dissipation transverse. Largest stable sum: 0.99983 (nt = 0.05), 0.99937 (0.1), 0.99803 (0.2), 0.99600 (0.4), 0.99518 (0.6), 0.99478 (0.9), 0.99469 (0.99). The growth again starts only at M ~ 0.85-0.9 and vanishes for M <= 0.8.
 * **Confirmed on the unmodified production code.** A scratch driver calls `imex1d::step` with `-DMEC_LFFLOOR=1.11` (mu = 0.999), periodic, N = 256, M = 1, CFL 0.9, 1e-6 noise. With picard = 2 the pressure perturbation grows at 1.9e-3 to 2.4e-3 per step (predicted 2.19e-3) until the run breaks down by step 5000. With picard = 3 (and 20) it decays.
+  The reproducible version is `tests/production/check_production.py`. It runs the same code on one Fourier mode (N = 32, k = 15, phi = 2.945). The one-step 3x3 matrix measured from the code by central differences, extrapolated to zero amplitude, matches `coupled_cons_1d` (lagged Picard) to 2.7e-9 relative. Spectral radius: picard = 2 gives 1.002006129 from code and model; picard = 3 gives 0.994427989 (code) vs 0.994427991 (model). A 3000-step nonlinear run grows by 1.002006479 per step.
+  At finite amplitude the code differs from the linear model by an amount proportional to the amplitude. This comes from the kinks of the Rusanov speed max(|u_L|, |u_R|) and max|u|; it is not a model error.
+  The prototype operator applies the cap automatically when picard = 2 (`host1d/ldo1d.hpp`, `Params::picard2_cap`). `experiments/verify_prototype.py` check 5 runs 1e-6 noise on a uniform M = 1 flow at nu = 0.9 with the Lax-Friedrichs dose for about 4270 steps. Uncapped it grows to 1.7e-4; capped, or with picard = 3, it decays to 8e-9.
 * Conservative rules for the prototype (verified on fine grids, Section 8): **mu <= mu_cap_picard2_1d(nu) = (nu <= 0.77 ? 1 : 0.994)** in 1D, and **hi_x + hi_y <= sum_cap_picard2_2d(nt) = 1 - min(0.006, 0.0125 nt)** in 2D (`box_2d(nu_x, nu_y, w_x, sum_cap)`). Alternatively run 1 or 3 Picard iterations, or converge Picard. See `figures/first_order_coupled.png` and `tables/first_order_picard2_caps.json`.
+* **Validity of these caps: s2 = 0 (independent review).** The R_p = 2 analysis above, the caps and their verification all use s2 = 0. With the dispersion channel the sliver changes:
+  - For s2 in [-2, 0] the rules above stay valid (reviewer check: nu in [0.05, 0.997], mu in [nu^2, cap], 29 Mach numbers in [1e-6, 1]; max(|lambda|^2 - 1) = 2e-14).
+  - Near the ends of the full-band range it grows. s2 = -3 makes mu = 1 unstable for nu > 0.6455, with largest stable mu 0.9926 at nu = 0.77, 0.9915 at 0.78 and 0.963 at 0.97. For example |lambda|^2 - 1 = 2.8e-2 at nu = 0.77, s2 = -3, mu = 1, M = 1.
+  - At the positive end, mu = 1 becomes unstable for nu > 0.7603 (s2 = 0.1), 0.7504 (0.2) and 0.7412 (0.3).
+  - These were confirmed with the agent's own block model and with a literal nonlinear grid implementation of the imex1.hpp step.
+  - With R_p = 1, 3 or 4 every sampled point of the product set [nu^2, 1] x [s2_full_min, s2_full_max] stays stable (20 nu in [0.05, 0.99], 5 s2 values, 3 mu values, 19 Mach numbers; max 9e-14).
+
+  So with picard = 2, either keep s2 in [-2, 0] or use 1, 3 or converged Picard iterations.
 
 ## 6. Scope and caveats
 
@@ -196,6 +207,51 @@ Suggested use per face: compute nu (and nu_x, nu_y in 2D) from the frozen materi
 
 ## 8. Verification record
 
-Filled from `tables/first_order_verification.json` of the last full run (seed 20261128).
+Last full run: `python learned_dissipation/bands/first_order.py`, seed 20261128, 271 s, all 15 checks PASS. Raw numbers are in `tables/first_order_verification.json`. Frequency grids: 1D uses 20801 points with phi from 1e-9 to pi - 1e-9 (log-clustered at both ends, plus 0 and pi). 2D uses a 135331-point tensor grid (both signs of phi_y, log-clustered) plus a polar fan at the origin, with Nelder-Mead refinement for the outside points. Tolerance: max|G| <= 1 + 1e-12.
 
-VERIFICATION_PLACEHOLDER
+| check | result |
+|---|---|
+| symbolic proofs (sympy) | 23 / 23 identities verified (list printed by the script) |
+| 1D inside: 3000 random feasible (nu, s2), mu = mu_min, mu_max and a random interior point (s2 up to +-60, including s2 = 0 and [-3,3]) | max(max\|G\|-1) = +2.2e-16 |
+| 1D outside: mu_min - 1e-3 max(mu_min, 0.01) and mu_max (1 + 1e-3); 3000 points | min(max\|G\|-1) = +6.5e-10 (median 2.5e-4) |
+| 1D outside, offset 1e-4 | min(max\|G\|-1) = +6.2e-12 (median 2.5e-5). Growth is quadratic in the offset at the Lax-Wendroff edge, where the contact is at S -> 0 |
+| 1D infeasible s2 (1e-3 beyond s2_lo or s2_hi; 98 nu; 801 mu each) | min over mu of max(\|G\|^2-1) = +5.8e-4 |
+| closed-form thresholds (LW, LF, host) vs brute-force bisection, nu = 0.1 ... 0.9 | all within the resolution set by the order of contact (max ratio 0.21). Host and lower-LW thresholds agree to ~1e-7. Upper LW agrees to 4e-4 because the growth is ~delta^3 there |
+| 2D inside: random points of K (on both boundary pieces) for 120 random (nu_x, nu_y) | max(max\|G\|-1) = 0.0 |
+| 2D: corners of box_2d with random split w | max(max\|G\|-1) = +2.2e-16 |
+| 2D: corners of [nu_d nt, 1/2] when nonempty | max(max\|G\|-1) = +2.2e-16 |
+| 2D outside: long-wave curve scaled by 1 - 1e-3 (69 points) / sum line scaled by 1 + 1e-3 (87 points) | min growth +5.3e-10 / +2.0e-3 |
+| 2D: per-direction 1D bound mu_d = nu_d^2 | growth up to 0.12 per step (unstable) |
+| 2D: ray-cast numerical boundary vs closed form (6 cases x 90 rays) | max distance 3.9e-16 |
+| 3D spot check of the d-dimensional box (40 random nu, 35^3 grid) | max(max\|G\|-1) = +4.4e-16 |
+| coupled 1D, Picard-converged, inside: 1500 random (nu, s2) x 3 mu, M log-uniform in [1e-6, 1] | max(rho-1) = +2.2e-16 |
+| coupled 1D, stagnation (nu = 0, c dt/dx = 1e-2 ... 1e6) | max(rho-1) = 0 |
+| coupled 1D outside (same offsets as 1D) | min(rho-1) = +1.2e-9 |
+| coupled 1D: direct conservative 3x3 eigenvalues vs block formula (M in [1e-3,1]) | max \|diff\| = 1.9e-14 |
+| coupled 1D Mach table (nu = 0.1..0.99, s2 in {0, full-band max, -3}, M = 1 ... 1e-6, 7 mu) | max(rho-1) = +2.2e-16 |
+| transient growth sup_n \|\|G^n\|\|_2 in the (rho, w, p/(eps c)) basis, n up to 40/eps^2, phi = eps, pi - eps, eps down to 1e-3, band edges included | max 4.67 (M = 1, mu = 1, phi -> pi); 1.24 for M <= 1e-2. Saturates as eps -> 0, no secular growth |
+| lagged Picard: closed form vs direct iteration of the code's linearised Picard loop | max \|eig diff\| = 6.3e-15 (1D), 4.5e-15 (2D) |
+| R_p = 1, 3, 4 over nu in [0.02, 0.99], mu in [nu^2, 1], M in [1e-6, 1] | max(rho-1) = +2.2e-16 |
+| R_p = 2, same scan | max(rho-1) = +9.5e-3 (nu = 0.99, mu = 1, M = 1) |
+| R_p = 2 measured caps | 1D: 1 (nu <= 0.77), 0.999986 (0.78) ... 0.994919 (0.99), 0.994703 (0.996). Host unstable for nu >= 0.995 at M = 1. 2D corner sum: 0.999831 (nt = 0.05) ... 0.994688 (0.99) |
+| conservative caps mu_cap_picard2_1d, sum_cap_picard2_2d (1D: 400 nu x 3 mu x 25 M; 2D: 11 nt x 6 angles x 5 splits x 5 points x 9 M) | max(rho-1) = +2.2e-16 (1D and 2D); below every measured cap |
+| coupled 2D, converged: box corners + random points of K, angles 0, 15, 30, 45, 60, 90 deg, 3 CFL, M = 1 ... 1e-6 | max(rho-1) = 0.0 |
+| coupled 2D outside (box corners scaled by 1 -+ 1e-3) | min(rho-1) = +7.7e-8 |
+| production code (unmodified `imex1.hpp`, picard = 2 vs 3, mu = 0.999, nu = 0.9, M = 1) | picard = 2: growth 1.9e-3 to 2.4e-3 per step (predicted 2.19e-3), breakdown by step 5000; picard = 3: decays |
+
+C++ test (`g++ -std=c++17 -O2 -Wall -Wextra`, no warnings; also clean with `-Wpedantic -Wshadow`):
+
+```
+[1] rows           3315 rows (2054 feasible): max |C++ - Python| = 9.99e-16
+[1] rows_adapted   2079 rows (2079 feasible): max |C++ - Python| = 3.00e-15
+[2] thresholds      101 rows: max relative |C++ - Python| = 9.83e-16
+[3] 2D boxes        231 rows: max |C++ - Python| = 0.00e+00
+[4] Picard-2 caps: max(header cap - measured cap) = 0.00e+00 (1D), -4.56e-04 (2D)  (<= 0 required)
+[5] 1D brute force (1500 (nu,s2), 20803 phi): inside max(max|G|-1) = +2.22e-16; outside min(max|G|-1) = +6.26e-10
+[6] 2D brute force (200 boxes, 63938 phi points): corners max(max|G|-1) = +4.44e-16; outside min = +1.78e-07
+[7] edge cases checked
+[8] cost per call: band_1d full-band region 7.2 ns, band_1d iterative region 2116 ns, box_2d 3.0 ns
+ALL CHECKS PASSED (0 failures)
+```
+
+At the exact feasibility edges (s2 = s2_lo or s2_hi) the band collapses to the point mu*. There the edges have square-root sensitivity, so Python and C++ may disagree about feasibility in the last bit. The adapted table therefore stops at t = 0.001 and 0.999, and the exact edges are compared through the thresholds table.

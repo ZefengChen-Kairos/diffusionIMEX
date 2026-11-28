@@ -7,7 +7,7 @@ properties that matter are guaranteed by construction rather than by training:
 | property | how it is guaranteed |
 |---|---|
 | conservation | the operator only changes the interface flux |
-| fully discrete linear stability | the network output is mapped into the **exact** stable band of the host (`bands/`) |
+| fully discrete linear stability | the network output is mapped into the **exact** stable band of the host, coupled IMEX step included (`bands/`) |
 | density bounds / positivity | Zalesak FCT: the part below the host's dissipation is limited by one factor per face |
 | asymptotic preservation | the dissipation is scaled by material speeds and dx/dt only, never by c/sqrt(eps); the band does not depend on eps |
 | energy conservation of the host | conservative energy update + converged pressure solve (host fix, see below) |
@@ -25,10 +25,15 @@ At each face, with lambda = dt/dx and the host Rusanov speed s = max(|u_L|, |u_R
 
 * exact fully discrete stable band of the forward-Euler host: **mu in [nu^2, 1]**
   (mu = nu^2 is Lax-Wendroff, mu = nu the Rusanov host, mu = 1 Lax-Friedrichs);
-  the linearised **coupled** IMEX step (implicit pressure included, Picard converged) has exactly the same band
-  for M from 1 to 1e-4 (`bands/FIRST_ORDER.md`);
+  the linearised **coupled** IMEX step (implicit pressure included) has exactly the same band at every Mach number,
+  proven for converged Picard and checked for 1, 3 or 4 Picard iterations (`bands/FIRST_ORDER.md`);
+* with the upstream default of **2 lagged Picard iterations** a thin sliver just below mu = 1 is unstable at
+  near-sonic Mach numbers for nu > 0.77 (about 0.4% growth per step at nu = 0.9, mu = 1, M = 1).
+  The operator then caps the upper edge at `mu_cap_picard2_1d(nu)` (0.994 for nu > 0.77) automatically.
+  The host fix below uses 3 Picard iterations, which are stable on the whole band;
 * the dose is a level `a in [-1, 1]` (a network outputs it through tanh):
-  `a = -1 -> nu^2`, `a = 0 -> nu` (the host, reproduced bit for bit), `a = +1 -> 1`, linear in between;
+  `a = -1 -> nu^2`, `a = 0 -> nu` (the host, reproduced bit for bit), `a = +1 -> 1` (or the Picard-2 cap),
+  linear in between;
   at stagnation (nu = 0) the band is [0, 1], so dissipation can still be added there;
 * where `a < 0` (less dissipation than the host) the difference is an anti-diffusive flux limited by Zalesak FCT on
   density, with the same factor applied to all components, so the effective level stays inside
@@ -37,6 +42,66 @@ At each face, with lambda = dt/dx and the host Rusanov speed s = max(|u_L|, |u_R
 Dose policies implemented so far (no learning yet): `host` (a = 0), `lw` (a = -1, i.e. Lax-Wendroff + FCT),
 `lxf` (a = +1), `const` (any a), `ev` (entropy viscosity of Guermond et al., mapped into the band).
 The learned policy is the next stage; it will be trained through a differentiable twin of exactly this operator.
+
+## Admissible sets (`bands/`)
+
+Exact fully discrete (von Neumann) admissible sets for the dissipation and dispersion channels, with closed forms,
+tables, figures and C++ headers. Two agents derived them and a third reviewed them independently; that review
+re-derived every formula and brute-forced every region.
+
+**First-order host** (`bands/FIRST_ORDER.md`, `bands_first_order.hpp`, namespace `ldo::bands1`; proven unless stated):
+
+* 1D: |G|^2 - 1 = 4 S f(S), so the scheme is stable iff nu^2 <= mu <= 1.
+  With the dispersion channel s2 (correction c s2 B2, c = -1/6) the joint set in (mu, s2) is convex.
+  The full band [nu^2, 1] holds for every s2 in [-3, 3/4 (1 - nu^2)] (exact range slightly wider), so dissipation and
+  dispersion can be chosen independently on this product set.
+  MEC's dispersion-cancelling value s2 = 1 is feasible only for nu <= 0.7287.
+* 2D: the exact set is K = {mu_x + mu_y <= 1, nu_x^2/mu_x + nu_y^2/mu_y <= 1}. Applying the 1D lower bound per
+  direction (mu_d = nu_d^2) is unstable (up to 12% growth per step). `box_2d` returns a stable product box.
+* Coupled IMEX step: the step is block triangular after a change of variables, so the explicit band is exact for the
+  coupled step at every Mach number. This holds in 1D and 2D, with s2 != 0 and at stagnation.
+  Power-boundedness of the non-normal step matrix is checked only numerically: transient growth is at most 4.67.
+* Two lagged Picard iterations (`imex1.hpp` default): the unstable sliver above.
+  It was confirmed on the unmodified host code (`bands/tests/production/check_production.py`).
+  The caps are valid for s2 in [-2, 0] only. Near the ends of the s2 range the sliver is larger, so a
+  dispersion channel needs 1, 3 or converged Picard iterations.
+
+**Second-order hosts** (`bands/SECOND_ORDER.md`, generated `bands_second_order.hpp`, namespace `ldo::bands2`).
+The tableaux are SSP2(3,3,2) and LSDIRK2, and the channels are:
+- the multiplier m_h of the reconstructed-jump Rusanov dissipation (host 1);
+- an added cell-jump diffusion number mu_l (host 0);
+- the dispersion channel s2.
+
+* Explicit subsystem (proven): both stability regions {|P| <= 1} are convex, so every admissible set is convex and a
+  box is admissible iff its corners are. At mu_l = 0 the band is [m_lo(nu), r/(2 nu)] with r = 4.52 (SSP2(3,3,2)) or 2
+  (LSDIRK2), e.g. [0.0288, 5.65] and [0.0809, 2.5] at nu = 0.4. The exact lower edge is 1024/729 times the long-wave
+  estimate for small nu. s2 in [0, 6] never shrinks the region.
+* Coupled step (numerical): the explicit region is **not** stable in the coupled step. There are four exceptions:
+  - E1: SSP2(3,3,2) at M <~ 0.1, the upper edge drops to about 0.88 r/(2 nu);
+  - E2: the lower edge rises at M ~ 0.3-1;
+  - E3: the LSDIRK2 host itself (centred slopes) is unstable from nu* = 0.7573 on, first near M = 0.46,
+    and at nu = 0.9 over M ~ 0.35-1;
+  - E4: the explicit SSP2(3,3,2) box is unstable at stagnation.
+  `Model::Coupled` boxes are coupled-safe (numerically verified for M in [1e-6, 1], s2 in [0, 1], both slope limits).
+  They are valid up to nu = 1 (SSP2(3,3,2)) and nu = 0.77 (LSDIRK2).
+  The code's one-step Fourier matrices match the linear model to 4e-9 (hosts) and 9e-8 (E1) after extrapolation to
+  zero amplitude. E1 and E3 are reproduced on the unmodified host code.
+* The multiphase TV-IMEX code runs LSDIRK2 at CFL 0.1 by default, far from E3.
+
+Corrections from the independent review, all applied:
+- the Picard-2 caps hold for s2 in [-2, 0] only;
+- the LSDIRK2 host threshold is nu* = 0.7573, not 0.80;
+- `box_2d` contains the host point only for |nu_x|/(1+nt) <= w_x <= 1 - |nu_y|/(1+nt), which includes the default
+  w_x = 1/2;
+- `box(LSDIRK2, ., nu_max)` returned invalid; fixed, and the box is now valid on [0, nu_max];
+- the transient growth for M <= 1e-2 is 1.40, not 1.24.
+
+Not analysed yet:
+- the exact 2D joint set with s2 > 0 (only a sufficient condition);
+- M > 1;
+- the second-order host in 2D;
+- minmod's one-sided slopes;
+- the multiphase code's dissipation on kinetic-energy jumps.
 
 ## Host fix
 
@@ -91,7 +156,8 @@ Observations:
 Start from LW-FCT (a = -1) rather than from the host, and learn the corrections the classical operator lacks,
 each inside an exact admissible set:
 
-1. a dispersion channel in smooth regions, inside the joint (mu, s2) band (`bands/`);
+1. a dispersion channel in smooth regions, inside the joint (mu, s2) set: for the first-order host the product set
+   [nu^2, 1] x [-3, 3/4 (1 - nu^2)] (`bands1::band_1d`, `s2_full_min/max`), with 3 Picard iterations;
 2. relaxing the FCT bounds at smooth extrema (to remove clipping and terracing);
 3. adding dissipation (a > 0) at the strongest shocks to remove overshoots.
 
@@ -100,7 +166,10 @@ the C++ code with the operator switched on.
 
 ## Layout
 
-    bands/                 exact admissible sets (first- and second-order hosts, 1D/2D, coupled IMEX) + C++ headers
+    bands/FIRST_ORDER.md, SECOND_ORDER.md     derivations, proofs, verification, review notes
+    bands/first_order.py, second_order.py, coupled_second_order.py   generate tables/, figures/ and the headers
+    bands/bands_first_order.hpp, bands_second_order.hpp              header-only C++17 band and box functions
+    bands/tests/           C++ tests of the headers; production/ cross-checks the models against the host code
     host1d/ldo1d.hpp       the operator, FCT, dose policies and host fix on the first-order IMEX host
     host1d/main_ldo1d.cpp  driver: main_ldo1d <test> <N> <hllc1|host|mec|ldo> [key=value ...]
     host1d/upstream/       unchanged copies of the MEC repository's 1D host, HLLC reference and MEC correction
@@ -110,10 +179,18 @@ the C++ code with the operator switched on.
 
 ## How to run
 
-    python learned_dissipation/experiments/verify_prototype.py
+    python learned_dissipation/experiments/verify_prototype.py      # about 2 min
     python learned_dissipation/experiments/run_suite.py [--quick]
 
-Requires g++ (C++17) and numpy. The binary is built into `learned_dissipation/build/` (ignored by git).
+    python learned_dissipation/bands/first_order.py                 # about 5 min (proofs, checks, tables, figures)
+    python learned_dissipation/bands/second_order.py
+    python learned_dissipation/bands/coupled_second_order.py        # 20-40 min; --header-only: header + test vectors, < 1 s
+    python learned_dissipation/bands/tests/production/check_production.py     # about 20 s
+    g++ -std=c++17 -O2 -Wall -Wextra -I learned_dissipation/bands learned_dissipation/bands/tests/test_bands_first_order.cpp -o /tmp/t1 && /tmp/t1 learned_dissipation/bands/tables
+    g++ -std=c++17 -O2 -Wall -Wextra learned_dissipation/bands/tests/test_bands_second_order.cpp -o /tmp/t2 && /tmp/t2 learned_dissipation/bands
+
+Requires g++ (C++17) and numpy; the band scripts also use scipy, sympy and matplotlib. Binaries are built into
+`learned_dissipation/build/` (ignored by git).
 
 ## Provenance
 

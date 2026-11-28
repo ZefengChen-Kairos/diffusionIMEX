@@ -5,7 +5,7 @@
 //   /tmp/test_b2 learned_dissipation/bands
 //
 // Checks
-//   1. every tabulated node of both models and both tableaux equals the Python node value bit for bit;
+//   1. every tabulated node (nu and box) of both models and both tableaux equals the Python value bit for bit;
 //   2. box(integrator, model, nu) equals the Python reference lookup (tables/second_order_lookup_checks.json);
 //   3. nu_max equals the Python value;
 //   4. independent brute force in C++: random nu and random points of the interpolated EXPLICIT box (corners and
@@ -156,6 +156,7 @@ int main(int argc, char** argv) {
             const size_t n = nd["nu"].a.size();
             check(static_cast<int>(n) == detail::N_NODES, "node count");
             for (size_t k = 0; k < n; ++k) {
+                check(detail::NU[k] == nd["nu"][k].num, "node nu (bitwise)");
                 const Box b = node_box(ints[ii], mo, static_cast<int>(k));
                 const bool v = nd["valid"][k].b;
                 check(b.valid == v, "node validity");

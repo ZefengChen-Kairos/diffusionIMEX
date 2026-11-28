@@ -7,6 +7,9 @@
 3. After FCT limiting, every cell's density stays inside its local bounds (round-off tolerance).
 4. With the host fix (conservative energy, preconditioned warm-started GMRES, 3 Picard iterations), mass, momentum and energy
    are conserved to round-off on periodic problems, for every dose.
+5. Upstream default of 2 lagged Picard iterations: at nu = 0.9, M = 1 the Lax-Friedrichs end of the band (mu = 1) is
+   unstable in the coupled step (bands/FIRST_ORDER.md). Noise on a uniform M = 1 flow grows without the cap
+   mu <= mu_cap_picard2_1d(nu) and decays with it (and with 3 Picard iterations).
 """
 import os
 import subprocess
@@ -53,6 +56,17 @@ def main():
                 rel = np.abs(d["tot1"] - d["tot0"]) / np.maximum(np.abs(d["tot0"]), 1.0)
                 check(f"conservation (mass, momentum, energy): {tag}", rel.max() < 1e-12,
                       f"rel drift={rel[0]:.1e} {rel[1]:.1e} {rel[2]:.1e}")
+    # 5. Picard-2 cap: uniform M = 1 flow with 1e-6 noise, nu = 0.9, Lax-Friedrichs dose, about 4270 steps
+    def noise(opts):
+        d = S.run("noise", 64, "ldo", ["dose=lxf"] + opts, "v_noise")
+        return float(np.max(np.abs(d["rho"] - d["rho"].mean()))), max(d["viol_lo"], d["viol_hi"])
+    amp, viol = noise([])
+    check("Picard-2 cap: LxF dose, picard 2, capped: noise decays", amp < 1e-6 and viol < 1e-14,
+          f"max|rho-mean|={amp:.1e} (initial ~1e-6), band viol={viol:.1e}")
+    amp, _ = noise(["p2cap=0"])
+    check("Picard-2 cap: LxF dose, picard 2, uncapped: noise grows", amp > 1e-5, f"max|rho-mean|={amp:.1e}")
+    amp, _ = noise(["p2cap=0", "picard=3"])
+    check("Picard-2 cap: LxF dose, picard 3, uncapped: noise decays", amp < 1e-6, f"max|rho-mean|={amp:.1e}")
     print("ALL PASS" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1
 

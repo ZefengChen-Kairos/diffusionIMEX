@@ -12,12 +12,17 @@
 //   * Zalesak FCT on density: the part of the flux with less dissipation than the host is limited by one
 //     factor alpha_f in [0, 1] per face, shared by all components, so mu_eff stays inside [mu_target, mu_host];
 //   * dose policies: host, Lax-Wendroff (a = -1), Lax-Friedrichs (a = +1), constant a, entropy viscosity;
-//   * an optional conservative energy update after the Picard loop (host fix; see digests/host.md).
+//   * an optional conservative energy update after the Picard loop (host fix; see digests/host.md);
+//   * with the upstream default of 2 lagged Picard iterations the coupled step has a thin unstable sliver just
+//     below mu = 1 for nu > 0.7709 at near-sonic Mach numbers (bands/FIRST_ORDER.md); the upper edge of the
+//     band is then capped at bands1::mu_cap_picard2_1d(nu) (Params::picard2_cap). 1, 3 or more Picard
+//     iterations are stable on the whole band and are not capped.
 #include <cmath>
 #include <algorithm>
 #include <functional>
 #include <vector>
 #include "upstream/1d/imex1.hpp"
+#include "../bands/bands_first_order.hpp"
 
 namespace ldo1d {
 
@@ -44,11 +49,17 @@ struct Params {
     bool jacobi = false;        // Jacobi (diagonal) right preconditioner for the pressure GMRES
     bool warm = false;          // warm-start GMRES from the current pressure iterate (upstream starts from 0)
     int startup = 5;            // first steps: acoustic CFL and host dose (as in the upstream run())
+    bool picard2_cap = true;    // host.picard == 2: cap the upper band edge at mu_cap_picard2_1d(nu) (s2 = 0)
 };
+
+// Upper edge of the admissible band for the coupled step: 1, or the 2-Picard cap (valid for s2 in [-2, 0]).
+inline double mu_upper(const Params& P, double nu) {
+    return (P.picard2_cap && P.host.picard == 2) ? ldo::bands1::mu_cap_picard2_1d(nu) : 1.0;
+}
 
 struct Stats {
     long faces = 0, limited = 0, below_host = 0;
-    double viol_lo = 0.0, viol_hi = 0.0;   // max violation of mu_eff >= nu^2 and mu_eff <= 1 (should stay 0)
+    double viol_lo = 0.0, viol_hi = 0.0;   // max violation of mu_eff >= nu^2 and mu_eff <= mu_upper (should stay 0)
     double sum_a = 0.0;
     long clip_p = 0;                       // cells where the pressure floor was hit
     double fct_viol = 0.0;                 // max violation of the FCT density bounds after limiting (should be ~0)
@@ -133,11 +144,11 @@ inline double entropy(double r, double p) {
 }
 
 // Map a level a in [-1,1] to the effective dissipation speed s_eff, given the host speed smax and lam = dt/dx.
-//   mu = lam*s_eff;  mu(a=-1) = nu^2, mu(0) = nu, mu(+1) = 1  (nu = lam*smax)
-inline double s_of_level(double a, double smax, double lam) {
+//   mu = lam*s_eff;  mu(a=-1) = nu^2, mu(0) = nu, mu(+1) = mu_hi (1, or the 2-Picard cap)  (nu = lam*smax)
+inline double s_of_level(double a, double smax, double lam, double mu_hi = 1.0) {
     a = std::min(1.0, std::max(-1.0, a));
     if (a == 0.0) return smax;
-    if (a > 0.0) return smax + a * (1.0 / lam - smax);
+    if (a > 0.0) return smax + a * std::max(0.0, mu_hi / lam - smax);
     return smax + a * (smax - lam * smax * smax);
 }
 
@@ -182,6 +193,7 @@ inline void advective_flux(const State& S, const Params& P, double dt, Ctx& cx,
         const double uL = qL / rL, uR = qR / rR;
         const double kL = 0.5 * H.eps * qL * qL / rL, kR = 0.5 * H.eps * qR * qR / rR;
         const double smax = std::max({std::fabs(uL), std::fabs(uR), SMALL});
+        const double mu_hi = mu_upper(P, lam * smax);
 
         // --- dose: level a in [-1, 1] ---
         double a = 0.0;
@@ -199,14 +211,14 @@ inline void advective_flux(const State& S, const Params& P, double dt, Ctx& cx,
                                         : std::max(nuE[std::min(std::max(f - 1, 0), N - 1)], nuE[std::min(f, N - 1)]);
                         const double mu_ev = 2.0 * dt * fl / (H.dx * H.dx);
                         if (mu_ev <= nu) a = (nu > nu * nu) ? (mu_ev - nu) / (nu - nu * nu) : 0.0;
-                        else a = (1.0 > nu) ? (mu_ev - nu) / (1.0 - nu) : 0.0;
+                        else a = (mu_hi > nu) ? (mu_ev - nu) / (mu_hi - nu) : 0.0;
                         a = std::min(P.ev_amax, std::max(-1.0, a));
                     }
                     break;
                 }
             }
         }
-        const double s_eff = s_of_level(a, smax, lam);
+        const double s_eff = s_of_level(a, smax, lam, mu_hi);
         const double s_low = std::max(s_eff, smax);   // monotone low-order speed (>= host)
 
         // low-order flux: identical expression to the upstream host when s_low == smax
@@ -249,13 +261,13 @@ inline void advective_flux(const State& S, const Params& P, double dt, Ctx& cx,
     for (int f = 0; f <= N; ++f) {
         const double al = alpha[f];
         Fr[f] += al * Ar[f]; Fm[f] += al * Am[f]; FE[f] += al * AE[f];
-        // diagnostics: the effective level must stay inside [nu^2, 1]
+        // diagnostics: the effective level must stay inside [nu^2, mu_upper]
         const double rL = std::max(r(f - 1), RHO_MIN), rR = std::max(r(f), RHO_MIN);
         const double smax = std::max({std::fabs(q(f - 1) / rL), std::fabs(q(f) / rR), SMALL});
         const double nu = lam * smax;
         const double mu_eff = lam * (sL[f] - al * (sL[f] - sE[f]));
         cx.st.viol_lo = std::max(cx.st.viol_lo, nu * nu - mu_eff);
-        cx.st.viol_hi = std::max(cx.st.viol_hi, mu_eff - 1.0);
+        cx.st.viol_hi = std::max(cx.st.viol_hi, mu_eff - mu_upper(P, nu));
         cx.st.faces++;
         if (sE[f] < sL[f]) { cx.st.below_host++; if (al < 1.0) cx.st.limited++; }
     }

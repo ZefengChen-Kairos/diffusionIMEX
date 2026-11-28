@@ -378,8 +378,13 @@ def box_lookup(nodes, nu):
     nus = nodes['nu']; n = len(nus)
     if not (0.0 <= nu <= nus[-1]):
         return None
-    k = min(int(np.floor(nu/DNU + 1e-12)), n - 2)
-    if nu < nus[k]: k -= 1
+    k = min(max(int(np.floor(nu/DNU + 1e-12)), 0), n - 2)
+    while k > 0 and nu < nus[k]:
+        k -= 1
+    while k < n - 2 and nu >= nus[k+1]:
+        k += 1                                   # canonical bracket: left node = largest node <= nu
+    if k > 0 and nu == nus[k] and not nodes['valid'][k+1]:
+        k -= 1                                   # exact node whose right neighbour is invalid: use the left interval
     if not (nodes['valid'][k] and nodes['valid'][k+1]):
         return None
     return dict(m_lo=max(nodes['m_lo'][k], nodes['m_lo'][k+1]), m_hi=min(nodes['m_hi'][k], nodes['m_hi'][k+1]),

@@ -16,10 +16,13 @@
 //     (which contains [-3, 3/4 (1-nu^2)]) the interval is [nu^2, 1] (closed form, no iteration).
 //   * box_2d(nu_x, nu_y, w_x) returns per-direction intervals whose product lies inside the exact
 //     2D stable set K = {mu >= 0 : mu_x + mu_y <= 1, nu_x^2/mu_x + nu_y^2/mu_y <= 1}; any choice
-//     (mu_x, mu_y) in the box is stable.  The host (|nu_x|, |nu_y|) is always inside the box.
+//     (mu_x, mu_y) in the box is stable.  The host (|nu_x|, |nu_y|) is inside the box for the default
+//     split w_x = 1/2; for a general split (sum_cap = 1) it is inside iff
+//     |nu_x|/(1+nt) <= w_x <= 1 - |nu_y|/(1+nt), nt = |nu_x| + |nu_y| (e.g. w_x = 1 with nu_y != 0 excludes it).
 //   * The same sets are exact for the linearised coupled first-order IMEX step (implicit pressure
 //     subsystem, Picard-converged), for every Mach number.  With the production setting of TWO
-//     lagged Picard iterations, stay below mu_cap_picard2_1d(nu) (only binds for nu > 0.7709).
+//     lagged Picard iterations, stay below mu_cap_picard2_1d(nu) (only binds for nu > 0.7709); that rule
+//     holds for s2 in [-2, 0] only (see the validity note at mu_cap_picard2_1d).
 #ifndef LDO_BANDS_FIRST_ORDER_HPP
 #define LDO_BANDS_FIRST_ORDER_HPP
 
@@ -245,6 +248,12 @@ inline double map_unit(double t, double lo, double hi) {
 // unstable at M = 1).  Conservative rule, verified for nu in [0, 0.997] and M in [1e-6, 1]
 // (tables/first_order_picard2_caps.json):
 //     mu <= mu_cap_picard2_1d(nu)   (empty band if nu^2 > cap, i.e. nu > 0.99700)
+// VALIDITY (independent review): this rule was derived for s2 = 0.  It remains valid for s2 in [-2, 0]
+// (checked: nu in [0.05, 0.997], mu in [nu^2, cap], M in [1e-6, 1]).  Near the ends of the full-band s2 range
+// the 2-Picard sliver is larger.  s2 = -3 makes mu = 1 unstable for nu > 0.6455 and needs mu <= 0.9915 at
+// nu = 0.78 (0.963 at nu = 0.97), e.g. |lambda|^2 - 1 = 2.8e-2 at nu = 0.77, s2 = -3, mu = 1, M = 1.
+// s2 = +0.3 makes mu = 1 unstable for nu > 0.741.  So with picard = 2 keep s2 in [-2, 0], or run 1, 3 or
+// converged Picard iterations; those are stable on the whole (mu, s2) product set.
 inline double mu_cap_picard2_1d(double nu) { return std::fabs(nu) <= 0.77 ? 1.0 : 0.994; }
 
 // ---------------------------------------------------------------------------------------------
