@@ -1205,7 +1205,11 @@ these regimes are all admissible. Two of them are \emph{mixed}: a flow that is
 acoustically stiff but magnetically non-stiff (a high-$\beta$ low-Mach plasma),
 whose Alfv\'en waves stay with the explicit solver, and a flow that is
 magnetically stiff but acoustically non-stiff (a strongly magnetised low-$\beta$
-plasma at moderate Mach number), whose acoustic waves stay explicit.
+plasma at moderate Mach number), whose acoustic waves stay explicit. The two
+parameters coincide wherever both channels are stiff and wherever neither is, so
+the splitting departs from a single adaptive parameter only in these two mixed
+regimes, and there the flux that is not stiff is kept with the upwind solver
+instead of being carried by the central-type implicit operator.
 
 
 \subsection{Advection sub-system}
@@ -3204,7 +3208,14 @@ exact levels.
 Compared with the standard IMEX scheme, the contact and rotational
 discontinuities are resolved over fewer cells, as a consequence of the
 anti-diffusive terms of the HLLEM flux~\eqref{eq:hllem} and of the
-reconstruction in the split characteristic variables.
+reconstruction in the split characteristic variables. RP7 is the one of the
+seven that lies in a mixed regime of Section~\ref{sec:eps_strategy}: the flow is
+subsonic, while $u+c_a=0$ holds its Alfv\'en Mach number at unity, so the
+acoustic flux is implicit and the magnetic flux is advanced explicitly. The
+standard IMEX solution shown beside it, with both fluxes implicit, is therefore
+nearly what a single parameter driven by the more restrictive of the two Mach
+numbers would give there. In the remaining six the initial states have both
+Mach numbers on the same side of the switch~\eqref{eq:switch}.
 For RP1 the computed solution displays the familiar compound wave, with an
 accompanying overshoot in density and pressure; this feature is shared by
 standard finite volume methods for ideal MHD and is found with the
