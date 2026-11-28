@@ -290,48 +290,27 @@ independent} adaptive parameters, $\varepsilon_M$ and $\varepsilon_B$, driven
 respectively by the local acoustic and Alfv\'en Mach numbers. Letting a splitting
 parameter respond to the Mach number has been explored for gas dynamics by Degond and
 Tang~\cite{DegondTang2011} and by Iampietro and
-collaborators~\cite{IampietroEtAl2018,IampietroEtAl2018b,IampietroEtAl2020}; a single
-parameter, however, is necessarily sub-optimal for MHD whenever $M\neq M_A$, since
-the two stiffness mechanisms are governed by distinct dimensionless numbers. It
-either over-stabilises the non-stiff channel or leaves the stiff one partially
-unresolved, and it is precisely the two \emph{mixed} regimes---a high-$\beta$
-low-Mach plasma, whose Alfv\'en waves would be needlessly implicit, and a strongly
-magnetised plasma at moderate Mach number, whose acoustic waves would be---that a
-single parameter cannot represent. The dual-parameter splitting addresses the two stiffnesses simultaneously and
+collaborators~\cite{IampietroEtAl2018,IampietroEtAl2018b,IampietroEtAl2020}. In
+MHD the two stiffness mechanisms are governed by distinct dimensionless numbers,
+and each parameter is driven by one of them and evaluated independently. The
+dual-parameter splitting thus addresses the two stiffnesses simultaneously and
 independently, and recovers the fully explicit Godunov discretisation where
-neither channel is stiff. What it buys over a single parameter is not
-symmetric in the two mixed regimes, and the asymmetry follows from the
-definitions rather than from experiment. The conditions $\epsM\to0$ and
-$\epsB\to1$ together force $c_B\lesssim\|\mathbf u\|\ll a$, hence
-$\beta\gg1$: wherever the splitting returns the magnetic flux to the explicit
-solver while the acoustic flux is implicit, the field is a weak perturbation of
-the gas dynamics. The converse regime, $\epsM\to1$ with $\epsB\to0$, forces
-$\beta\ll1$, and there the magnetic flux dominates the dynamics. The gain
-accordingly sits in the second of the two.
+neither channel is stiff. Of the four combinations of the two regimes, two are
+\emph{mixed}, and the plasma beta characterises them: $\epsM\to0$ with
+$\epsB\to1$ forces $c_B\lesssim\|\mathbf u\|\ll a$, hence
+$\beta\gg1$, so that wherever the splitting returns the magnetic flux to the
+explicit solver while the acoustic flux is implicit, the field is a weak
+perturbation of the gas dynamics. The converse regime, $\epsM\to1$ with
+$\epsB\to0$, forces $\beta\ll1$, and there the magnetic flux dominates the
+dynamics.
 
-Against a single parameter driven by the acoustic Mach number alone, which is
-the direct transcription of the gas-dynamics
-construction~\cite{DegondTang2011,IampietroEtAl2018}, a strongly magnetised
-flow at moderate Mach number leaves the magnetic flux explicit and the time
-step set by the Alfv\'en speed, which $\epsB$ removes---by orders of
-magnitude, and over a large part of the domain: in the blast wave of
-Section~\ref{sec:blast} the two parameters differ by more than one half over
-about two fifths of the cells, with $\epsM\approx1$ and $\epsB\approx0$
-there. Against a single parameter driven by whichever Mach number is the more
-restrictive---the safe choice---the second parameter instead costs a little.
-Both fluxes are implicit under the safe choice, so its admissible step is the
-larger one: keeping the non-stiff flux explicit costs an explicit spectral
-radius of at most $\|\mathbf u\|(1+\epsB/M_A)$ by~\eqref{eq:alfven_eig}, or
-$\|\mathbf u\|(1+\epsM/M)$ in the mirror case. That factor is $1.13$ at the
-strongest amplitude of the field-loop advection of Section~\ref{sec:fieldloop}
-($M_A\approx7.9$) and $1.08$ in the Kelvin--Helmholtz test of
-Section~\ref{sec:KH} ($M_A\approx11.8$); over the whole range
-of~\eqref{eq:switch} it is bounded by $3.63$, attained just above the switch at
-$M_A\approx0.38$, where the channel has already been returned to the explicit
-solver while the Alfv\'en speed is still $2.7\|\mathbf u\|$. What is bought in
-exchange is an upwind rather than a central discretisation of the non-stiff
-flux. In two dimensions that exchange reaches the in-plane field only weakly,
-since the in-plane field is advanced by the constrained transport of
+The two parameters separate widely in practice. In the blast wave of
+Section~\ref{sec:blast} they differ by more than one half over about two fifths
+of the cells, with $\epsM\approx1$ and $\epsB\approx0$ there, so that the
+magnetic flux is carried by the implicit operator while the acoustic flux goes
+to the explicit solver. A flux left explicit in this way receives an upwind
+rather than a central discretisation. In two dimensions that reaches the in-plane field only
+weakly, since the in-plane field is advanced by the constrained transport of
 Section~\ref{sec:CT} at either value of $\epsB$, which reaches it only through
 the velocity; the measurement is reported in Section~\ref{sec:CT}.
 
@@ -1145,16 +1124,6 @@ parameters act independently, either constraint may be removed on its own: the
 time step is freed from the acoustic restriction wherever $M\ll1$ and from the
 Alfv\'enic restriction wherever $M_A\ll1$, regardless of the other.
 
-Two remarks on what this does and does not gain. A single parameter driven by the
-more restrictive of the two Mach numbers vanishes whenever either channel is
-stiff, so it yields the same $\mathcal O(\|\mathbf u\|)$ explicit spectrum
-as~\eqref{eq:cfl}; the second parameter then changes not the step but the
-discretisation of the channel that is not stiff, which is returned to the upwind
-solver of Section~\ref{sec:hllem} instead of being carried by the central-type
-implicit operator. It is against a single parameter driven by the acoustic Mach
-number alone that the step itself improves, and then by orders of magnitude,
-since such a parameter leaves $\FF^{B}$ explicit in a strongly magnetised flow.
-
 \subsection{Adaptive $\eps$-splitting strategy}
 \label{sec:eps_strategy}
 
@@ -1228,12 +1197,11 @@ flux is delegated to the implicit solver, and the explicit time step ceases to f
 \end{itemize}
 
 Because $\epsM$ and $\epsB$ are evaluated independently, the four combinations of
-these regimes are all admissible, and it is precisely the two \emph{mixed} cases
-that a single-parameter splitting cannot represent: a flow that is acoustically
-stiff but magnetically non-stiff (a high-$\beta$ low-Mach plasma) would have its
-Alfv\'en waves over-stabilised, while a flow that is magnetically stiff but
-acoustically non-stiff (a strongly magnetised low-$\beta$ plasma at moderate Mach
-number) would have its acoustic waves needlessly implicit.
+these regimes are all admissible. Two of them are \emph{mixed}: a flow that is
+acoustically stiff but magnetically non-stiff (a high-$\beta$ low-Mach plasma),
+whose Alfv\'en waves stay with the explicit solver, and a flow that is
+magnetically stiff but acoustically non-stiff (a strongly magnetised low-$\beta$
+plasma at moderate Mach number), whose acoustic waves stay explicit.
 
 
 \subsection{Advection sub-system}
@@ -2987,25 +2955,18 @@ $\|\Bb\|$ does not depend on $\rho_0$, the speed $c_a$ follows
 $\rho_0^{-1/2}$ exactly; $M_c$ follows $\rho_0^{1/2}$ to within $0.4\%$ from
 $\rho_0=10^{-1}$ on and to $4\%$ at $\rho_0=1$, the residual being the
 variation of the pressure minimum through the kinetic term
-of~\eqref{eq:vortex_dp}. The last two columns give the ratio of the admissible
-step to that of a fully explicit discretisation,
-$\max_\Omega|\lambda_{\max}|/\max_\Omega|\tilde\lambda^{c}_{\max}|$, evaluated on
-the initial data for the two-parameter splitting and for the single-parameter
-choice $\epsB\equiv0$.}
+of~\eqref{eq:vortex_dp}.}
 \label{tab:vortex_regimes}
-\begin{tabular}{lrrrrrr}
+\begin{tabular}{lrrrr}
 \toprule
-$\rho_0$ & $M_c$ & $c_a$ & $\min M_A$ & $\min\beta$ &
-\multicolumn{2}{c}{$\Delta t/\Delta t_{\mathrm{MHD}}$} \\
-\cmidrule(l){6-7}
- & & & & & two parameters & $\epsB\equiv0$ \\
+$\rho_0$ & $M_c$ & $c_a$ & $\min M_A$ & $\min\beta$ \\
 \midrule
-$10^{0}$  & $1.4732$ & $0.1592$ & $6.379$ & $72.5$ & $1.00$  & $1.00$ \\
-$10^{-1}$ & $0.4459$ & $0.5033$ & $2.017$ & $78.3$ & $1.00$  & $1.00$ \\
-$10^{-2}$ & $0.1405$ & $1.5915$ & $0.638$ & $78.9$ & $4.79$  & $10.2$ \\
-$10^{-3}$ & $0.0444$ & $5.0329$ & $0.202$ & $78.9$ & $7.10$  & $30.5$ \\
-$10^{-4}$ & $0.0141$ & $15.9155$ & $0.064$ & $78.9$ & $26.2$  & $94.6$ \\
-$10^{-5}$ & $0.0044$ & $50.3292$ & $0.020$ & $79.0$ & $86.5$  & $298$ \\
+$10^{0}$  & $1.4732$ & $0.1592$ & $6.379$ & $72.5$ \\
+$10^{-1}$ & $0.4459$ & $0.5033$ & $2.017$ & $78.3$ \\
+$10^{-2}$ & $0.1405$ & $1.5915$ & $0.638$ & $78.9$ \\
+$10^{-3}$ & $0.0444$ & $5.0329$ & $0.202$ & $78.9$ \\
+$10^{-4}$ & $0.0141$ & $15.9155$ & $0.064$ & $78.9$ \\
+$10^{-5}$ & $0.0044$ & $50.3292$ & $0.020$ & $79.0$ \\
 \bottomrule
 \end{tabular}
 \end{table}
@@ -3017,20 +2978,7 @@ Table~\ref{tab:vortex_eoc_o3}. The design third order is attained for all
 variables and across all regimes considered, approached from below on the
 finest grids at $\rho_0=1$ and $\rho_0=10^{-1}$ and exceeded at the smallest
 background densities, where the coarsest grids do not yet resolve the
-perturbation. The last two columns of Table~\ref{tab:vortex_regimes} show what the splitting
-buys here, and what the second parameter costs. The admissible step exceeds
-that of a fully explicit discretisation---bounded by the fastest characteristic
-speed---by a factor rising to $86.5$ at $\rho_0=10^{-5}$, with the design order
-retained throughout; at $\rho_0\ge10^{-1}$ the flow is still transonic and
-there is nothing to gain. This test is high-$\beta$ throughout:
-$\epsB$ saturates in the annulus where the Alfv\'en speed is already a few
-times the flow speed, and that annulus, not the vortex core, sets
-$\max_\Omega|\tilde\lambda^{c}_{\max}|$. Pinning $\epsB$ to zero removes it and
-multiplies the admissible step by between $2.1$ and $4.3$, which is the price,
-in this test, of returning the magnetic flux to the upwind solver; it is the
-high-$\beta$ side of the trade-off discussed in Section~\ref{sec:intro}, and by
-the argument given there it is the side on which the second parameter is not
-expected to pay for itself.
+perturbation.
 
 
 \begin{table}[pos=htbp]
@@ -3369,15 +3317,13 @@ and super-Alfv\'enic and both parameters approach one, so that the whole flux
 is handled by the explicit HLLEM solver; in the undisturbed outer fluid
 $\epsM$ vanishes identically and $\epsB$ is small, and the acoustic flux is
 implicit. In the region swept by the Alfv\'en waves the acoustic and the
-Alfv\'en Mach number differ, and so do $\epsM$ and $\epsB$: this is the
-situation that a single splitting parameter cannot represent. It is, moreover,
-the mirror image of the blast wave of Section~\ref{sec:blast}. There the
+Alfv\'en Mach number differ, and so do $\epsM$ and $\epsB$. This is the
+mirror image of the blast wave of Section~\ref{sec:blast}. There the
 disagreement is $\epsM\approx1$ with $\epsB\approx0$, a strongly magnetised
 low-$\beta$ plasma at moderate Mach number; here it is the opposite, an
 acoustically stiff but magnetically non-stiff annulus in which $\epsM$ is
 near zero while $\epsB$ is close to one. The two tests therefore exercise the
-two mixed regimes of Section~\ref{sec:eps_strategy} from opposite sides, and a
-single parameter would misrepresent a different channel in each.
+two mixed regimes of Section~\ref{sec:eps_strategy} from opposite sides.
 Throughout the computation the discrete divergence of the magnetic field stays
 at the level of round-off.
 
@@ -3483,11 +3429,9 @@ region, the Alfv\'en speed built on $B_0=100/\sqrt{4\pi}$ exceeding the flow
 speed almost everywhere. The two therefore disagree over a wide annulus
 straddling the fast shock: measured on the computed maps, $\epsM$ and $\epsB$
 differ by more than one half over about two fifths of the domain, with
-$\epsM\approx1$ and $\epsB\approx0$ there. A single parameter driven by either
-Mach number alone would be wrong over that whole annulus --- by the acoustic
-Mach number it would leave the magnetic flux explicit and the time step tied to
-the Alfv\'en speed, and by the Alfv\'en Mach number it would send the
-supersonic acoustic flux to the central-type implicit operator.
+$\epsM\approx1$ and $\epsB\approx0$ there, so that over that annulus the
+magnetic flux is carried by the implicit operator while the supersonic acoustic
+flux stays with the upwind solver.
 % NOTE: the two-fifths figure and the eps statistics were measured on a 256^2
 % run at CFL 0.2 (eps_M = 0 on 46.0% and = 1 on 38.5% of the cells; eps_B = 0 on
 % 77.7% and = 1 on 2.6%; |eps_M - eps_B| > 0.5 on 41.3%).  Refresh them from the
