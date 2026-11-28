@@ -2931,24 +2931,29 @@ instead: because the Alfv\'en speed scales as $\rho^{-1/2}$, reducing $\rho_0$
 makes the Alfv\'en waves faster and the flow increasingly sub-Alfv\'enic. The
 same reduction raises the sound speed and weakens the kinetic term
 in~\eqref{eq:vortex_dp}, while the magnetic term is unaffected. Since the
-unperturbed state carries no magnetic field, a global Alfv\'en Mach number
-cannot be assigned; we characterise each case by the maximum acoustic Mach
-number $M_c=\max_\Omega\|\mathbf u\|/a$, by the largest Alfv\'en speed
-$c_a=\max_\Omega\|\Bb\|/\sqrt{\rho}$, and by the smallest value $\min M_A$ of
-$\|\mathbf u\|/c_a$ over the cells in which $\Bb\neq\mathbf 0$, for
-$\rho_0=10^{-k}$, $k=0,\dots,5$. On the initial data $c_a=0.159\,\rho_0^{-1/2}$
-exactly, since $\|\Bb\|$ does not depend on $\rho_0$, while
-$M_c=1.41\,\rho_0^{1/2}$ and $\min M_A=6.39\,\rho_0^{1/2}$ hold to within one
-per cent over the sweep, $M_c$ exceeding its law by $5\%$ at $\rho_0=1$, where
-the pressure minimum is most strongly affected by the kinetic term
-of~\eqref{eq:vortex_dp}. The sweep crosses both sonic lines: the flow is
-supersonic at $\rho_0=1$, where $M_c=1.47$, and sub-Alfv\'enic from
-$\rho_0=10^{-2}$ on, where $\min M_A=0.64$, so that the splitting is exercised
-from the fully explicit regime down to one in which both channels are stiff. It
-does not, however, reach a low-$\beta$ state: the magnetic term
-of~\eqref{eq:vortex_dp} and $\|\Bb\|$ are both independent of $\rho_0$, so
-the smallest plasma beta attained stays between $72$ and $79$ throughout, and
-the regimes of this test are the high-$\beta$ ones.
+unperturbed state carries no magnetic field, the Alfv\'en Mach number cannot be
+computed over the whole domain; the maximum acoustic Mach number $M_c$ and the
+largest Alfv\'en speed $c_a$ are therefore reported in
+Table~\ref{tab:vortex_regimes} for $\rho_0=10^{-k}$, $k=0,\dots,5$.
+
+\begin{table}[pos=htbp]
+\centering
+\footnotesize
+\caption{MHD traveling vortex: maximum acoustic Mach number
+$M_c=\max_\Omega\|\mathbf u\|/a$ and largest Alfv\'en speed
+$c_a=\max_\Omega\|\Bb\|/\sqrt{\rho}$ on the initial data.}
+\label{tab:vortex_regimes}
+\begin{tabular}{lrrrrrr}
+\toprule
+& \multicolumn{6}{c}{Background density $\rho_0=10^{-k}$} \\
+\cmidrule(l){2-7}
+& $k=0$ & $k=1$ & $k=2$ & $k=3$ & $k=4$ & $k=5$ \\
+\midrule
+$M_c$ & $1.4732$ & $0.4459$ & $0.1405$ & $0.0444$ & $0.0141$ & $0.0044$ \\
+$c_a$ & $0.1592$ & $0.5033$ & $1.5915$ & $5.0329$ & $15.9155$ & $50.3292$ \\
+\bottomrule
+\end{tabular}
+\end{table}
 
 All simulations are run to $t_f=1$ on a sequence of uniformly refined meshes.
 The $L^2$ errors of $\rho$, $u$, $p$, $B_x$ and $A_z$ and the corresponding
