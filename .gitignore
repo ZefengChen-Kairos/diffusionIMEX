@@ -24,3 +24,8 @@ blastwave_debug/patch/*.bak
 # vortex EOC sweep: generated per-mesh sources, binaries and run logs
 blastwave_debug/vortex_eoc/eoc_run*/
 blastwave_debug/vortex_eoc/*.log
+
+# vortex EOC AutoDL package: copies assembled by make_pkg.sh, and the tarball
+blastwave_debug/vortex_eoc_pkg/Final_emb_omp_clean.cpp
+blastwave_debug/vortex_eoc_pkg/run_vortex_eoc.py
+blastwave_debug/vortex_eoc_pkg.tar.gz

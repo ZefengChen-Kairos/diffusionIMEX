@@ -33,6 +33,7 @@ import argparse, json, math, os, re, shutil, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+CFL_FOR_CAPTION = [0.2]
 FIELDS = ['rho', 'u', 'p', 'Bx', 'Az']
 
 
@@ -126,8 +127,18 @@ def eoc_table(results, rho0s, Ns):
     md = ['| rho0 | N | ' + ' | '.join('L2(%s) | EOC' % f for f in FIELDS) + ' |',
           '|---|---|' + '---|---|' * len(FIELDS)]
     csv = ['rho0,N,' + ','.join('L2_%s,EOC_%s' % (f, f) for f in FIELDS)]
-    tex = ['\\begin{tabular}{rr' + 'cc' * len(FIELDS) + '}', '\\hline',
-           '$\\rho_0$ & $N$ & ' + ' & '.join('$L^2(%s)$ & EOC' % {'rho': '\\rho', 'u': 'u', 'p': 'p', 'Bx': 'B_x', 'Az': 'A_z'}[f] for f in FIELDS) + ' \\\\', '\\hline']
+    _SYM = {'rho': r'\rho', 'u': 'u', 'p': 'p', 'Bx': 'B_x', 'Az': 'A_z'}
+    tex = [r'\begin{table}[pos=t]', r'\centering', r'\footnotesize',
+           r'\setlength{\tabcolsep}{4pt}',
+           r'\caption{MHD traveling vortex: $L^2$ errors and EOC of the proposed third-order',
+           r'scheme for varying background density $\rho_0$ at $t_f=1$, computed with CFL $=%g$.' % CFL_FOR_CAPTION[0],
+           r'All computations are carried out on the domain $[-5,5]^2$ with $N$ cells per',
+           r'direction.}',
+           r'\label{tab:vortex_eoc_o3}',
+           r'\begin{tabular}{ll*{%d}{rc}}' % len(FIELDS), r'\toprule',
+           r'$\rho_0$ & $N$ & ' + ' & '.join(r'\multicolumn{2}{c}{$%s$}' % _SYM[f] for f in FIELDS) + r' \\',
+           ' & & ' + ' & '.join(r'\multicolumn{1}{c}{$L^2$} & EOC' for f in FIELDS) + r' \\',
+           r'\midrule']
     for rho0 in rho0s:
         prev = None
         for N in Ns:
@@ -143,15 +154,19 @@ def eoc_table(results, rho0s, Ns):
                 tex_c += ['%.2e' % e[f], '--' if prev is None else '%.2f' % eoc]
             md.append('| ' + ' | '.join(cells + md_c) + ' |')
             csv.append(','.join(['%g' % rho0, str(N)] + csv_c))
-            tex.append(' & '.join(['$10^{%d}$' % round(math.log10(rho0)) if prev is None else '', str(N)] + tex_c) + ' \\\\')
+            _lab = ('$10^{%d}$' % round(math.log10(rho0))).ljust(9) if prev is None else ' ' * 9
+            tex.append(_lab + ' & ' + str(N).ljust(4) + ' & ' + ' & '.join(
+                '%s & %s' % (tex_c[2*k], tex_c[2*k+1].ljust(4)) for k in range(len(FIELDS))) + r' \\')
             prev = e
-        tex.append('\\hline')
-    tex.append('\\end{tabular}')
+    tex.append(r'\bottomrule')
+    tex.append(r'\end{tabular}')
+    tex.append(r'\end{table}')
     return '\n'.join(md), '\n'.join(csv), '\n'.join(tex)
 
 
 def main():
     a = parse_args()
+    CFL_FOR_CAPTION[0] = a.cfl
     rho0s = [float(x) for x in a.rho0.split(',')]
     Ns = [int(x) for x in a.N.split(',')]
     src = os.path.abspath(a.src) if a.src else find_source()
