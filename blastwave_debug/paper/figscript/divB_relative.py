@@ -24,11 +24,15 @@ try:
 except Exception:
     plt.rcParams.update({"text.usetex": False})
 
-NPTS  = 40                                  # 每条曲线画多少个点
-STYLE = [dict(marker="s", mfc="k"),         # 实心
-         dict(marker="s", mfc="none"),      # 空心
-         dict(marker="o", mfc="k"),
-         dict(marker="o", mfc="none")]
+NPTS  = 28                                  # 每条曲线画多少个点
+STYLE = [dict(marker="s", mfc="k"),         # 实心方
+         dict(marker="s", mfc="none"),      # 空心方
+         dict(marker="o", mfc="k"),         # 实心圆
+         dict(marker="o", mfc="none"),      # 空心圆
+         dict(marker="^", mfc="k"),         # 实心三角
+         dict(marker="^", mfc="none"),      # 空心三角
+         dict(marker="D", mfc="k", ms=4),
+         dict(marker="D", mfc="none", ms=4)]
 
 out, specs = sys.argv[1], sys.argv[2:]
 curves = []
@@ -49,11 +53,11 @@ k = int(np.floor(np.log10(vmax)))                              # 共同的量级
 HEAD = 2.0
 cand = [m * 10.0**e for e in (k, k + 1) for m in (1, 2, 5)]
 top  = min(c for c in sorted(cand) if c >= HEAD * vmax)
-fig, ax = plt.subplots(figsize=(7.0, 4.3))
+fig, ax = plt.subplots(figsize=(6.6, 4.3))
 for i, (lab, x, y) in enumerate(curves):
     j = np.linspace(0, len(x) - 1, NPTS).astype(int)
-    ax.plot(x[j], y[j], color="k", ls="-", lw=1.0,
-            ms=5, mew=1.1, label=lab, **STYLE[i % len(STYLE)])
+    st = dict(ms=5, mew=1.0); st.update(STYLE[i % len(STYLE)])
+    ax.plot(x[j], y[j], color="k", ls="-", lw=0.9, label=lab, **st)
 
 # 每个刻度自己带上 10^k, 不把它提到轴标签里
 ax.yaxis.set_major_locator(ticker.MultipleLocator(top / 5.0))
@@ -65,5 +69,9 @@ ax.set_ylabel(r"$\|\nabla_4\!\cdot\!\mathbf{B}\|_\infty\,/\,"
 ax.set_xlim(-0.02, 1.02); ax.set_ylim(0, top)
 ax.grid(alpha=.35, lw=.5)
 ax.tick_params(labelsize=11)
-ax.legend(loc="upper left", fontsize=11, framealpha=1.0, edgecolor="k")
-fig.tight_layout(); fig.savefig(out, dpi=160); print("wrote", out)
+ax.legend(loc="upper left", fontsize=10, framealpha=1.0, edgecolor="k",
+          ncol=1 if len(curves) <= 3 else 2)
+fig.tight_layout()
+fig.savefig(out, dpi=200)
+fig.savefig(out.rsplit(".", 1)[0] + ".pdf")
+print("wrote", out)
