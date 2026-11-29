@@ -34,7 +34,8 @@ k = int(np.floor(np.log10(max(c[2].max() for c in curves))))   # 共同的量级
 fig, ax = plt.subplots(figsize=(6.6, 4.2))
 for i, (lab, x, y) in enumerate(curves):
     j = np.linspace(0, len(x) - 1, NPTS).astype(int)
-    ax.plot(x[j], y[j] / 10.0**k, MK[i % len(MK)], ms=4.5, mfc="none", mew=1.1, label=lab)
+    ax.plot(x[j], y[j] / 10.0**k, marker=MK[i % len(MK)], ls="-", lw=0.9,
+            ms=4.5, mfc="none", mew=1.1, label=lab)
 ax.set_xlabel(r"$t/t_f$"); ax.set_xlim(-0.02, 1.02); ax.set_ylim(bottom=0)
 ax.set_ylabel(r"$\|\nabla_4\!\cdot\!\mathbf{B}\|_\infty\,/\,(\max\|\mathbf{B}\|/h)$"
               rf"$\;\;[10^{{{k}}}]$")
