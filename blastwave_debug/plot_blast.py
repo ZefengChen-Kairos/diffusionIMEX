@@ -66,11 +66,13 @@ FIELD_LEVELS = {"eps_M": 0, "eps_B": 0}
 
 CLIP_UNDER, CLIP_OVER, CLIP_BAD = "magenta", "lime", "white"   # 超范围/无定义的格子
 
-CMAP, LEVELS = "jet", 15
+CMAP, LEVELS = "jet", 40
 # 等值线专用平滑: 对场做 N 次 (1,2,1)/4 可分离平滑之后再描线. 色图仍用原始
-# 数据, 所以颜色一点不失真; 只有线不再去追后激波环那种高频小振幅波纹.
-# 0 = 关掉. 1000^2 上 2~3 比较合适, 低分辨率 1 就够.
-CONTOUR_SMOOTH = 2
+# 数据, 所以颜色一个像素都没动; 只有线不再去追后激波环那种高频小振幅波纹.
+# 线平滑之后可以用比原来更多的等值线而不糊成黑块.
+#   "auto" = max(1, round(N/170)):  1000^2 -> 6, 256^2 -> 2, 128^2 -> 1
+#   给整数就直接用; 0 = 关掉平滑 (那时 LEVELS 要降到 10~15).
+CONTOUR_SMOOTH = "auto"
 LINE_COLOR, LINE_WIDTH = "k", 0.35
 SMOOTH = True               # True = gouraud 平滑; 查单格缺陷时设 False
 TICK_STEP = 0.2
@@ -399,8 +401,10 @@ def main():
             im = ax.pcolormesh(X, Y, V, shading="gouraud" if SMOOTH else "nearest",
                                cmap=_cmap_for(name), vmin=vmin, vmax=vmax)
             if levels is not None:
+                nsm = (max(1, int(round(max(nx, ny)/170.0)))
+                       if CONTOUR_SMOOTH == "auto" else int(CONTOUR_SMOOTH))
                 cs = ax.contour(X, Y,
-                                _smooth(np.nan_to_num(V, nan=vmin), CONTOUR_SMOOTH),
+                                _smooth(np.nan_to_num(V, nan=vmin), nsm),
                                 levels=levels,
                                 colors=LINE_COLOR, linewidths=LINE_WIDTH)
             ax.set_xlabel("X", fontweight="bold", fontsize=18)
