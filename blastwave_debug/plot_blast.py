@@ -61,7 +61,11 @@ CBAR_LABELS = {
 # "比环境值低一丝"的位置, -1.0 会把它们整片判为超范围 (实测 128^2 刷掉 31%).
 # 加了地板之后 log_p 的自然范围就是 [-1.01, 2.30], 本来就不需要固定.
 FIELD_RANGE  = {"eps_M": (0.0, 1.0), "eps_B": (0.0, 1.0)}
-FIELD_LEVELS = {"eps_M": 0, "eps_B": 0}      # 0 = 不画黑色等值线
+# 0 = 不画黑色等值线. log_rho / log_p 关掉: 30 条线在 log_rho 的 [-0.7,0.5] 上
+# 间距只有 0.04 dex (约 10% 的 rho), 和后激波环振幅同量级, 于是每个波纹来回
+# 穿过好几条线, 在 1000^2 上糊成黑块. 光滑的 velMag2 / pmag 用 15 条就够.
+FIELD_LEVELS = {"eps_M": 0, "eps_B": 0, "log_rho": 0, "log_p": 0,
+                "velMag2": 15, "pmag": 15}
 
 CLIP_UNDER, CLIP_OVER, CLIP_BAD = "magenta", "lime", "white"   # 超范围/无定义的格子
 
