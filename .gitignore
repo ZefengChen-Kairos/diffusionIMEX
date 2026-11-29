@@ -20,3 +20,7 @@ paper/*.out
 paper/*.spl
 paper/main.pdf
 blastwave_debug/patch/*.bak
+
+# vortex EOC sweep: generated per-mesh sources, binaries and run logs
+blastwave_debug/vortex_eoc/eoc_run*/
+blastwave_debug/vortex_eoc/*.log
