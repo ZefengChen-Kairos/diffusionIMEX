@@ -15,8 +15,11 @@ import sys, csv, numpy as np
 import matplotlib; matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
-NPTS = 40                                   # 每条曲线画多少个点
-MK   = ["o", "s", "^", "D", "v", "<"]
+NPTS  = 40                                  # 每条曲线画多少个点
+STYLE = [dict(marker="s", mfc="k"),         # 实心
+         dict(marker="s", mfc="none"),      # 空心
+         dict(marker="o", mfc="k"),
+         dict(marker="o", mfc="none")]
 
 out, specs = sys.argv[1], sys.argv[2:]
 curves = []
@@ -31,14 +34,16 @@ for spec in specs:
     print(f"{lab}: max {curves[-1][2].max():.3e}, final {curves[-1][2][-1]:.3e}")
 
 k = int(np.floor(np.log10(max(c[2].max() for c in curves))))   # 共同的量级
-fig, ax = plt.subplots(figsize=(6.6, 4.2))
+fig, ax = plt.subplots(figsize=(7.0, 4.3))
 for i, (lab, x, y) in enumerate(curves):
     j = np.linspace(0, len(x) - 1, NPTS).astype(int)
-    ax.plot(x[j], y[j] / 10.0**k, marker=MK[i % len(MK)], ls="-", lw=0.9,
-            ms=4.5, mfc="none", mew=1.1, label=lab)
-ax.set_xlabel(r"$t/t_f$"); ax.set_xlim(-0.02, 1.02); ax.set_ylim(bottom=0)
+    ax.plot(x[j], y[j] / 10.0**k, color="k", ls="-", lw=1.0,
+            ms=5, mew=1.1, label=lab, **STYLE[i % len(STYLE)])
+ax.set_xlabel(r"$t\,/\,t_f$", fontweight="bold", fontsize=13)
 ax.set_ylabel(r"$\|\nabla_4\!\cdot\!\mathbf{B}\|_\infty\,/\,(\max\|\mathbf{B}\|/h)$"
-              rf"$\;\;[10^{{{k}}}]$")
-ax.legend(frameon=False, loc="lower right", fontsize=9)
-for sp in ("top", "right"): ax.spines[sp].set_visible(False)
+              rf"$\;\;[10^{{{k}}}]$", fontweight="bold", fontsize=12)
+ax.set_xlim(-0.02, 1.02); ax.set_ylim(bottom=0)
+ax.grid(alpha=.35, lw=.5)
+ax.tick_params(labelsize=11)
+ax.legend(loc="upper left", fontsize=11, framealpha=1.0, edgecolor="k")
 fig.tight_layout(); fig.savefig(out, dpi=160); print("wrote", out)
