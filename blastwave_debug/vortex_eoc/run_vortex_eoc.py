@@ -189,7 +189,7 @@ def main():
             cases.append((rho0, N, cells, L))
     meshes = sorted(set(c[2] for c in cases))
     print('source  : %s' % src)
-    print('scheme  : %s' % ('ORIGINAL (plap=0 hllemflat=0 hllemcap=0)' if a.orig else 'fixes A + C (patched defaults)') + (' + ' + a.extra if a.extra else ''))
+    print('scheme  : %s' % (os.path.basename(src)) + (' + ' + a.extra if a.extra else ''))
     print('cases   : %d  (rho0 x N), meshes to build: %s' % (len(cases), meshes))
     for rho0, N, cells, L in cases:
         st = 'done' if results.get((rho0, N), {}).get('ok') else 'todo'
@@ -231,7 +231,7 @@ def main():
                 print('   rho0=%-8g N=%-4d FAILED after %d steps (%.0f s), see %s' % (rho0, N, r['steps'], r['wall'], r['log']))
     md, csv, tex = eoc_table(results, rho0s, Ns)
     open(os.path.join(out, 'eoc_table.md'), 'w').write(md + '\n'); open(os.path.join(out, 'eoc_table.csv'), 'w').write(csv + '\n'); open(os.path.join(out, 'eoc_table.tex'), 'w').write(tex + '\n')
-    print('\nL2 errors of the cell averages at t = 1 (CFL %g, %s):\n' % (a.cfl, 'original scheme' if a.orig else 'fixes A + C'))
+    print('\nL2 errors of the cell averages at t = 1 (CFL %g, %s):\n' % (a.cfl, os.path.basename(src)))
     print(md)
     print('\nwritten: %s/eoc_table.{md,csv,tex}, results.json' % out)
 
