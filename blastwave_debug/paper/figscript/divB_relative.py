@@ -14,6 +14,15 @@ steplog 每步一行, 几千个点连成线是一条毛毛虫, 所以等距抽 N
 import sys, csv, numpy as np
 import matplotlib; matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib import ticker
+
+# 真 LaTeX 排版 (和论文一致); 装不上就退回 matplotlib 自带的 mathtext
+try:
+    plt.rcParams.update({"text.usetex": True, "font.family": "serif",
+                         "text.latex.preamble": r"\usepackage{amsmath}"})
+    plt.figure(); plt.xlabel(r"$\Delta x$"); plt.savefig("/tmp/_probe.png"); plt.close()
+except Exception:
+    plt.rcParams.update({"text.usetex": False})
 
 NPTS  = 40                                  # 每条曲线画多少个点
 STYLE = [dict(marker="s", mfc="k"),         # 实心
@@ -24,24 +33,29 @@ STYLE = [dict(marker="s", mfc="k"),         # 实心
 out, specs = sys.argv[1], sys.argv[2:]
 curves = []
 for spec in specs:
-    lab, path, h = spec.rsplit("=", 2); h = float(h)
+    lab, path, dx = spec.rsplit("=", 2); dx = float(dx)
     r  = list(csv.DictReader(open(path)))
     t  = np.array([float(d["t"]) for d in r])
     mb = np.array([float(d["maxB"]) for d in r])
     li = np.array([float(d["divB_Linf"]) for d in r])
     ok = mb > 0
-    curves.append((lab, t[ok] / t[-1], li[ok] / (mb[ok] / h)))
+    curves.append((lab, t[ok] / t[-1], li[ok] / (mb[ok] / dx)))
     print(f"{lab}: max {curves[-1][2].max():.3e}, final {curves[-1][2][-1]:.3e}")
 
 k = int(np.floor(np.log10(max(c[2].max() for c in curves))))   # 共同的量级
 fig, ax = plt.subplots(figsize=(7.0, 4.3))
 for i, (lab, x, y) in enumerate(curves):
     j = np.linspace(0, len(x) - 1, NPTS).astype(int)
-    ax.plot(x[j], y[j] / 10.0**k, color="k", ls="-", lw=1.0,
+    ax.plot(x[j], y[j], color="k", ls="-", lw=1.0,
             ms=5, mew=1.1, label=lab, **STYLE[i % len(STYLE)])
-ax.set_xlabel(r"$t\,/\,t_f$", fontweight="bold", fontsize=13)
-ax.set_ylabel(r"$\|\nabla_4\!\cdot\!\mathbf{B}\|_\infty\,/\,(\max\|\mathbf{B}\|/h)$"
-              rf"$\;\;[10^{{{k}}}]$", fontweight="bold", fontsize=12)
+
+# 每个刻度自己带上 10^k, 不把它提到轴标签里
+ax.yaxis.set_major_locator(ticker.MultipleLocator(10.0**k))
+ax.yaxis.set_major_formatter(ticker.FuncFormatter(
+    lambda v, _: "0" if v == 0 else rf"${v/10.0**k:.0f}\times10^{{{k}}}$"))
+ax.set_xlabel(r"$t\,/\,t_f$", fontsize=13)
+ax.set_ylabel(r"$\|\nabla_4\!\cdot\!\mathbf{B}\|_\infty\,/\,"
+              r"\left(\max\|\mathbf{B}\|/\Delta x\right)$", fontsize=13)
 ax.set_xlim(-0.02, 1.02); ax.set_ylim(bottom=0)
 ax.grid(alpha=.35, lw=.5)
 ax.tick_params(labelsize=11)
