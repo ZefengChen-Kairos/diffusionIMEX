@@ -42,7 +42,13 @@ for spec in specs:
     curves.append((lab, t[ok] / t[-1], li[ok] / (mb[ok] / dx)))
     print(f"{lab}: max {curves[-1][2].max():.3e}, final {curves[-1][2][-1]:.3e}")
 
-k = int(np.floor(np.log10(max(c[2].max() for c in curves))))   # 共同的量级
+vmax = max(c[2].max() for c in curves)
+k = int(np.floor(np.log10(vmax)))                              # 共同的量级
+# 纵轴上界取 >= HEAD * 数据最大值 的下一个 "好数" (1/2/5 x 10^n). 留出余量,
+# 曲线落在下半部显得平缓 —— 这里的起伏全是舍入, 本来就不该抢视觉重心.
+HEAD = 2.0
+cand = [m * 10.0**e for e in (k, k + 1) for m in (1, 2, 5)]
+top  = min(c for c in sorted(cand) if c >= HEAD * vmax)
 fig, ax = plt.subplots(figsize=(7.0, 4.3))
 for i, (lab, x, y) in enumerate(curves):
     j = np.linspace(0, len(x) - 1, NPTS).astype(int)
@@ -50,13 +56,13 @@ for i, (lab, x, y) in enumerate(curves):
             ms=5, mew=1.1, label=lab, **STYLE[i % len(STYLE)])
 
 # 每个刻度自己带上 10^k, 不把它提到轴标签里
-ax.yaxis.set_major_locator(ticker.MultipleLocator(10.0**k))
+ax.yaxis.set_major_locator(ticker.MultipleLocator(top / 5.0))
 ax.yaxis.set_major_formatter(ticker.FuncFormatter(
     lambda v, _: "0" if v == 0 else rf"${v/10.0**k:.0f}\times10^{{{k}}}$"))
 ax.set_xlabel(r"$t\,/\,t_f$", fontsize=13)
 ax.set_ylabel(r"$\|\nabla_4\!\cdot\!\mathbf{B}\|_\infty\,/\,"
               r"\left(\max\|\mathbf{B}\|/\Delta x\right)$", fontsize=13)
-ax.set_xlim(-0.02, 1.02); ax.set_ylim(bottom=0)
+ax.set_xlim(-0.02, 1.02); ax.set_ylim(0, top)
 ax.grid(alpha=.35, lw=.5)
 ax.tick_params(labelsize=11)
 ax.legend(loc="upper left", fontsize=11, framealpha=1.0, edgecolor="k")
