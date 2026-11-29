@@ -297,3 +297,104 @@ $B_x=70/\sqrt{4\pi}$（旧参数），**与当前 $B_0=100$、$\gamma=5/3$ 的�
 - ○ §Time discretisation（`eq:88` 表已核；其余未核）
 - ○ §Finite volume operators / WENO3-Z 重构
 - ○ 各算例初值与论文表格
+
+---
+
+# 复审 2026-11-29（干净版 `Final_emb_omp_clean.cpp` vs 论文）
+
+上面的核对表写于 11-27 12:54，早于 fix H–L、递减阶梯与干净版。本节是对
+**干净版**（= 论文要发布的算法）重新核对的结果。状态记号同上。
+
+## ✗ A1. Table 1 是用论文明确否认的配置跑的
+
+`patched` 默认 `hllemcap=0.25`，即 $\delta_k\le0.75$ **无条件**封顶。论文 L1306
+写 $\delta_k$ “restricted to $[0,1]$”，并写 `eq:flattener` 是 “the **only** further
+modification they receive”。这个 cap 既不是传感器，也不在论文里。
+
+隔离实验（`vortex_32`，`OMP_NUM_THREADS=1`）：
+
+| 配置 | $\rho_0=10^{-5}$ 的 $L^2$ |
+|---|---|
+| `flat=2 cap=0.25`（默认，= 已提交的表） | rho=5.32361e-06 u=0.523667 p=0.00619461 |
+| `flat=2 cap=0`（$\chi$ 仍在） | rho=5.47326e-06 u=0.536908 p=0.00586489 |
+| `flat=3 cap=0`（论文） | rho=5.47326e-06 u=0.536908 p=0.00586489 |
+
+后两行**逐位相同** → $\chi$ 在光滑涡里零贡献，**唯一原因是 cap**。
+EOC 日志旁证：四个 256² 算例的 `entropy anti-diffusion limited`、
+`envelope widened`、`density point-value guard` 三个计数器**全为 0**，
+即 J-guard、包络加宽、密度 guard 在涡里都不触发。
+
+影响范围（N=32 逐 $\rho_0$ 比对）：$10^{0}$ 与 $10^{-2}$ 逐位相同；
+$10^{-1}$、$10^{-3}$、$10^{-4}$、$10^{-5}$ **四行变**，$\rho$ 差 0.8–2.8%，
+$p$ 最大 5.3%。
+
+**干净版无此 cap，与论文一致 → 是表错了，不是论文错了。**
+已用 `--extra "hllemcap=0 hllemflat=3"` 重跑整张表到 `eoc_run_v3/`。
+
+## ✗ A2. blast 初值不是论文写的间断
+
+`eq:blast_ic1` 写 sharp（$p_0=1000$ / $0.1$，$R=0.1$）。代码默认
+`g_blast_smooth=1`，实际为
+
+```
+p = 0.5(pR+pL) + 0.5(pR-pL) * erf((r-R)/eps),   eps = sqrt(dx^2+dy^2)
+```
+
+一个对角网格宽的 erf 抹平。blast 是论文的保正招牌，抹平初始压力跳使该测试
+变容易，且抹平宽度随网格变化。**必须写进论文。**
+
+## ✗ A3. 特征基有论文未提的 component-wise 回退，且会触发
+
+每个界面用固定探针向量做 $\mathbf L\to\mathbf R$ 往返完备性自检，误差超过
+`g_char_fallback_tol = 1e-6` 即把整个基替换为单位基（分量式重构）。
+代码注释自承：未解决的退化（**法向场**$\to0$、横向场大）完备性误差
+“at most ~2e-6” —— **超过阈值**。OT 与 rotor 均有磁中性点，该回退在那里是活的。
+
+论文 L1481 只说 block 分解 “removes the $B_\perp\to0$ degeneracy”。
+**法向场退化、自检、回退三者均未写。**
+
+> 附带代码 bug：注释称该 tolerance 触发已移除（“NEVER drop to component-wise”），
+> 但 2064 行仍为 `bad = !isfinite(err) || (err > g_char_fallback_tol)`，
+> 且注释提到的开关 `g_weno3_no_fallback` **在代码中不存在**。
+
+## ⚠ B. 论文未写、代码在做（不矛盾，仅缺）
+
+| | 代码 | 论文 |
+|---|---|---|
+| 时间步增长封顶 | $\Delta t\le1.5\,\Delta t_{\rm prev}$，每步无条件 | 无 |
+| 首步谱 | `full_step=1`：第一步用完整 MHD 谱，之后才用分裂谱（3450 行） | `eq:cfl` 只写分裂谱 |
+| GMRES | rtol $10^{-12}$、restart 30、outer 50 | 仅 “solved once with GMRES” |
+| Newton | tol $10^{-10}$、最多 60 次 | 未给 |
+| $M_{\rm big}$ | $10^{9}$ | 只说 “steep” |
+| defect correction 停机 | 最多 12 次（嵌入路径 40）；$<10^{-12}$ 停；不收缩 break；$>10^{-10}$ 警告 | `eq:defect` 只写 “$k=0,1,\dots$” |
+
+首步那条解释了 KH 的 $\Delta t/\Delta t_{\rm MHD}$ 统计为何必须剔掉第一步
+（此前记为“保守启动”，实为代码写死）。
+
+## ✗ C. $\varepsilon\equiv0$ + Rusanov 基线仍不在代码里（§15 的老问题）
+
+干净版中 Rusanov 仅剩 4 处注释，无 `flux=` 开关，ARGS 只有
+`epsMmin/max`、`epsBmin/max`；设为 0 走的仍是 HLLEM。
+
+正文 L3170–3177 仍写 “Two numerical solutions are reported … closed with the
+Rusanov flux”，L3183 据此下结论。**而两张 RP 图的 caption 都只写了一个格式**
+（“The black symbols indicate results obtained by proposed IMEX scheme”）
+—— 正文与图注自相矛盾。需作者确认那条基线曲线的来源。
+
+## ✓ D. 本次复核通过
+
+- **五个算例初值逐项一致**：涡（$\varphi$、$\delta v_\theta$、$\delta B_\theta$、
+  $\delta A_z$、$\delta p$、$p_0=1$、$u_0=(1,1)$）、rotor（sharp，与 `eq:rotor_ic` 同）、
+  OT（$\rho=\gamma^2$、$p=\gamma$）、field loop（$A_z=A_0(R-r)/\sqrt{4\pi}$）、
+  KH（$\eta$ 分段、$B_x=0.1M_x$）
+- `eq:flattener` + `eq:sp`：干净版即 $\sigma=\max(s^p_{i},s^p_{i+1})$、$\varsigma=1/2$
+- `eq:einfeldt` 面局部下界一致（step 4e）
+- $\varepsilon_M$ 基底下界 $10^{-2}$ 论文已写（L921、L1480）→ 原 ⚠ 解除
+- 摘要 “without an outer iteration”：`g_npicard` 在 `emb_on` 下确为死循环，一致
+- MP3 限制器、WENO3-Z 权、`eq:chi`（$\kappa_1=0.4$）：一致
+
+## 代码卫生（发布前）
+
+`J0_FLAT`/`J1_FLAT`、`shock_threshold=0.9`、`g_npicard=3` 声明未用；
+$\delta_k$ 段注释仍描述已删除的 $\Theta(J)$ 机制，末句
+“with the envelope widened by above.” 为断句。
