@@ -61,15 +61,16 @@ CBAR_LABELS = {
 # "比环境值低一丝"的位置, -1.0 会把它们整片判为超范围 (实测 128^2 刷掉 31%).
 # 加了地板之后 log_p 的自然范围就是 [-1.01, 2.30], 本来就不需要固定.
 FIELD_RANGE  = {"eps_M": (0.0, 1.0), "eps_B": (0.0, 1.0)}
-# 0 = 不画黑色等值线. log_rho / log_p 关掉: 30 条线在 log_rho 的 [-0.7,0.5] 上
-# 间距只有 0.04 dex (约 10% 的 rho), 和后激波环振幅同量级, 于是每个波纹来回
-# 穿过好几条线, 在 1000^2 上糊成黑块. 光滑的 velMag2 / pmag 用 15 条就够.
-FIELD_LEVELS = {"eps_M": 0, "eps_B": 0, "log_rho": 0, "log_p": 0,
-                "velMag2": 15, "pmag": 15}
+# 每个 field 的等值线条数; 0 = 不画. 不在表里的用下面的 LEVELS.
+FIELD_LEVELS = {"eps_M": 0, "eps_B": 0}
 
 CLIP_UNDER, CLIP_OVER, CLIP_BAD = "magenta", "lime", "white"   # 超范围/无定义的格子
 
-CMAP, LEVELS = "jet", 30
+CMAP, LEVELS = "jet", 15
+# 等值线专用平滑: 对场做 N 次 (1,2,1)/4 可分离平滑之后再描线. 色图仍用原始
+# 数据, 所以颜色一点不失真; 只有线不再去追后激波环那种高频小振幅波纹.
+# 0 = 关掉. 1000^2 上 2~3 比较合适, 低分辨率 1 就够.
+CONTOUR_SMOOTH = 2
 LINE_COLOR, LINE_WIDTH = "k", 0.35
 SMOOTH = True               # True = gouraud 平滑; 查单格缺陷时设 False
 TICK_STEP = 0.2
@@ -317,6 +318,17 @@ def derive(fields):
 
 # ========================= 画 图 =========================
 
+def _smooth(v, n):
+    """等值线专用的 (1,2,1)/4 可分离平滑, 只依赖 numpy, 边界复制."""
+    w = np.asarray(v, float)
+    for _ in range(int(n)):
+        a = np.pad(w, 1, mode="edge")
+        w = 0.25*(a[1:-1, :-2] + 2.0*a[1:-1, 1:-1] + a[1:-1, 2:])
+        a = np.pad(w, 1, mode="edge")
+        w = 0.25*(a[:-2, 1:-1] + 2.0*a[1:-1, 1:-1] + a[2:, 1:-1])
+    return w
+
+
 def _cmap_for(name):
     try:
         cm = plt.get_cmap(CMAP).copy()
@@ -387,7 +399,9 @@ def main():
             im = ax.pcolormesh(X, Y, V, shading="gouraud" if SMOOTH else "nearest",
                                cmap=_cmap_for(name), vmin=vmin, vmax=vmax)
             if levels is not None:
-                cs = ax.contour(X, Y, np.nan_to_num(V, nan=vmin), levels=levels,
+                cs = ax.contour(X, Y,
+                                _smooth(np.nan_to_num(V, nan=vmin), CONTOUR_SMOOTH),
+                                levels=levels,
                                 colors=LINE_COLOR, linewidths=LINE_WIDTH)
             ax.set_xlabel("X", fontweight="bold", fontsize=18)
             ax.set_ylabel("Y", fontweight="bold", fontsize=18)
