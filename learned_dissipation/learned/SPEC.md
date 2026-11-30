@@ -293,3 +293,148 @@ Text: line 1 `LDONET v1`; line 2 the number of layers `L`; for each layer a line
   0.99931 on toro3; the former pad 1e-10 gives 0.032 / 0.99987 and 2.35 / -0.733).
 * Benchmark: jit compile time, forward and forward+backward wall time of the training rollout for N = 100 and 200,
   batch 1 and 8 (vmap), 200 steps.
+
+## 11. Pressure positivity (round 2)
+
+Source: Z. Chen, R. Demattè, W. Boscheri, S. Millmore, *A Structure- and Pressure-Positivity-Preserving
+Semi-implicit IMEX Finite Volume Scheme for Ideal MHD ...*, arXiv:2608.15837, sections 3.4-3.5. The pressure floor is
+built into the implicit pressure solve by a steep-slope modification of the internal-energy relation. The modified
+system is solved by a semi-smooth Newton iteration. Nothing is clipped afterwards, and mass, momentum and energy stay
+exactly conservative.
+
+### Configuration
+
+| C++ (`ldo1d::Params`) | twin (`Opts`) | `main_ldo1d` key | default | meaning |
+|---|---|---|---|---|
+| `positivity` | `positivity` | `pos=0\|1` | 0 | enable |
+| `p_eps` | `p_eps` | `peps=` | 1e-7 | pressure floor p_eps |
+| `pos_theta` | `pos_theta` | `ptheta=` | 0.9 | target floor theta p_eps (Corollary 1) |
+| `pos_M0` | `pos_M0` | `pm0=` | 1e6 / (gamma - 1) | baseline steep slope M0 |
+| `pos_newton` | `pos_newton` | `pnewton=` | 50 | max Newton iterations per solve |
+
+Refused (`check_config`, `Opts.validate`): `pos=1` with `ce=0` (the upstream reassembly is not conservative),
+`p_eps <= 0`, `theta` outside (0, 1), `M0 <= 1/(gamma - 1)`, `pnewton < 1`. The round-2 host is
+`ce=1 jacobi=1 warm=1 picard=3 pos=1`: `RS.FIX2`, twin `HOST_FIX2`. `RS.FIX` and `HOST_FIX` stay the round-1 host,
+so that stored results remain reproducible.
+
+### Modified internal-energy relation
+
+With `V(p) = p / (gamma - 1)` and a slope `M > 1/(gamma - 1)`, the modified relation is
+`V_mod(p) = V(p)` for `p >= p_eps` (physical branch) and `V_mod(p) = V(p_eps) + M (p - p_eps)` for `p < p_eps`
+(floored branch). It is continuous and strictly increasing. On a branch it is affine,
+`V_mod(p) = D_i p + c_i`, with:
+- physical branch: `D_i = 1/(gamma - 1)`, `c_i = 0`;
+- floored branch: `D_i = M`, `c_i = V(p_eps) - M p_eps`.
+
+### Each Picard iteration (replaces the linear solve of section 9 / `ldo1d::step`)
+
+`h`, `b`, `sig_c` and the matrix `A` are unchanged:
+- `(A p)_i = d_i p_i + cp_i p_{Ext(i+2)} + cm_i p_{Ext(i-2)}`;
+- `d_i = 1/(gamma-1) + sig_c (h_{i+1} + h_{i-1})`, `cp_i = -sig_c h_{i+1}`, `cm_i = -sig_c h_{i-1}`.
+
+So `A = diag(1/(gamma-1)) + T`. `T` has zero row sums and non-positive off-diagonal entries, also with the clamped
+transmissive indices, where coinciding indices add up. The modified system is `V_mod(p) + T p = b`:
+
+1. **Slope (Corollary 1).** `M = max(M0, (V(p_eps) - b_min)_+ / ((1 - theta) p_eps))`, with `b_min = min_i b_i`.
+2. **Start.** The start is the Picard iterate entering the solve, `p^0` (the stored pressure for the first
+   iteration). The starting floored set is `F^0 = {i : p^0_i < p_eps}`.
+3. **Newton iteration**, `s = 0, 1, ...`. Solve the branch system
+   `J_s p^{s+1} = b - c(F^s)`, with `J_s = A + diag((M - 1/(gamma-1)) 1[i in F^s])` and
+   `c(F^s)_i = V(p_eps) - M p_eps` for `i in F^s`, 0 otherwise.
+   - C++: GMRES with the warm start `p^s` and the Jacobi preconditioner `1 / diag(J_s)`, to `gtol`.
+   - Twin: `p^s + J_s^{-1} (b - c - J_s p^s)`, direct solve.
+
+   Then set `F^{s+1} = {i : p^{s+1}_i < p_eps}`. Stop when `F^{s+1} = F^s`: `p^{s+1}` then solves the modified
+   system to the linear-solve accuracy (semi-smooth Newton for a piecewise-linear system; it terminates in finitely
+   many steps, Brugnano and Casulli).
+
+   Also stop when `max_i |p^{s+1}_i - p^s_i| <= 1e-13 max_i |p^{s+1}_i|` (`s >= 1`). A cell sitting at `p_eps`,
+   where both branches agree, can otherwise flip with the linear-solve error. Stop after `pos_newton` iterations at
+   the latest; that solve is counted as non-converged and the last iterate is used.
+4. **No clip.** The round-1 `p = max(p, P_MIN)` after the solve is skipped. The solution satisfies
+   `min_i p_i >= min(p_eps, p_eps + (b_min - V(p_eps)) / M) >= theta p_eps` (Theorem 1 and Corollary 1). The proof
+   uses only zero row sums and non-positive off-diagonal entries of `T`, so it also holds with the transmissive
+   boundary rows. This is up to the linear-solve error, which a floored row divides by `M`.
+5. **Rest of the iteration, unchanged.** The momentum update `q = fq - hdtdx/eps (p_{i+1} - p_{i-1})`, then
+   `h = max(gamma p / ((gamma-1) rho_new), 0)` for the next iteration.
+
+**Bit-identity.** If every iterate stays `>= p_eps`, then `F^0` is empty, one Newton iteration is the round-1 solve
+(same matrix, right-hand side, warm start and preconditioner), and the skipped clip was a no-op.
+
+### Final pressure (conservative energy update, `ce=1`)
+
+`E^{n+1} = fE - hdtdx (h_last q)_{i+1} + hdtdx (h_last q)_{i-1}` is unchanged and is never modified afterwards.
+With `k_new = 0.5 eps q^2 inv_rho` and `pn = (gamma-1) (E^{n+1} - k_new)`, as in round 1:
+- if `pn >= p_eps`: `p^{n+1} = pn` (round 1 bit for bit);
+- otherwise: `p^{n+1} = p_eps + (e - V(p_eps)) / M_f` (the floored branch of `V_mod^{-1}`), where:
+  - `e = E^{n+1} - k_new`;
+  - `M_f = max(M_K, (V(p_eps) - e_min)_+ / ((1 - theta) p_eps))`;
+  - `M_K` is the slope of the last Picard solve;
+  - `e_min = min_i e_i`.
+
+So `p^{n+1} >= theta p_eps` in every cell, and `(rho e)^{n+1} = V_mod(p^{n+1})` with slope `M_f`. On a floored cell
+the stored internal energy `E - k` can be small or negative while the stored pressure is the positive surrogate
+(paper, Remark 3). The equation-of-state relation is relaxed there only, and nothing is created: header slot 15
+(p-floor clips) is 0 by construction.
+
+**Why the final pressure comes from the modified relation and not from a further solve.** The paper assembles
+`E = V_mod(p) + k` after a second pressure solve that is followed by no momentum update. The host fix instead updates
+`E` in flux form with the final momentum (`ce=1`), whose coupled-step stability and Mach guard are validated
+(section 4.1). Keeping that structure leaves every non-floored run bit-identical. The paper's two-stage arrangement
+would be a different time integrator that needs its own stability domain.
+
+### Pressure of a stored state
+
+C++ `ldo1d::cell_pressure`, twin `pres_state`. With `pos=1`:
+- if `(gamma-1) (E_i - 0.5 eps q_i^2 / max(rho_i, RHO_MIN)) >= p_eps`: `imex1d::pres(rho_i, q_i, E_i, eps)`;
+- otherwise: the stored `S.p_i`.
+
+Without `pos`, it is `imex1d::pres` as before. It replaces every round-1 use of `imex1d::pres` on the state:
+- `run()`: the sound speed for dt, and the cell Mach number of the Mach guard;
+- `advective_flux`: the cell Mach numbers and the feature pressure `pc`;
+- the EV entropy.
+
+So a floored cell is supersonic for the guard (`c ~ sqrt(gamma p_eps / (eps rho))`). The initial state is unchanged
+(`S.p = imex1d::pres` of the initial data).
+
+### Diagnostics
+
+`Stats` and twin `info`, printed by `main_ldo1d` on a `positivity:` line (the header has no free slot):
+- `pos_floored_solve`: cells in the converged floored set, summed over solves;
+- `pos_floored_final`: cells on the floored branch of the final pressure, summed over steps;
+- `pos_newton`: Newton iterations, summed;
+- `pos_newton_max`: the largest per solve;
+- `pos_nonconv`: solves that hit `pos_newton`;
+- `pos_min_p`: smallest pressure of any solve or final pressure;
+- `pos_margin`: the smallest Theorem 1 margin, `min_i p_i - min(p_eps, p_eps + (b_min - V(p_eps)) / M)` over solves;
+- `pos_M_max`: the largest M used.
+
+### Twin gradient
+
+The converged floored set and `M` are held fixed: `stop_gradient` on the branch search, run in a
+`lax.while_loop`, and on `M`. The pressure is then the solution of that branch's linear system, differentiated
+through the linear solve. Its derivative is the exact implicit derivative wherever the floored set is locally
+constant. A floored cell's pressure depends on the data only at O(1/M).
+
+### Tests
+
+**Golden test** (`learned/golden_test.py`). Every check runs with `pos=1` on:
+- rptwoshocks at cfl 0.25 and 0.1 (thousands of p-floor clips in round 1);
+- dblrare;
+- test `rp` with `uL = -3, uR = 3` (rho = 1, p = 0.4, near-vacuum);
+- test `rp bc=periodic` with `uL = 2, uR = -2, p = 0.1` (a collision and an expansion in one periodic box).
+
+What it checks:
+- teacher-forced steps against the C++, including floored cells;
+- 0 p-floor clips;
+- `pos_min_p >= theta p_eps (1 - 1e-12)`;
+- `pos_margin >= -1e-12 p_eps`;
+- `pos_nonconv = 0`;
+- on periodic runs, mass, momentum and energy conserved to 1e-13 relative;
+- every non-floored suite run identical with `pos=0` and `pos=1`.
+
+**New test `rp`** (`main_ldo1d`, twin). A Riemann problem on [0, 1] with keys:
+- `rL uL pL rR uR pR` (default: Sod);
+- `x0` (0.5), `T` (0.2), `bc=transmissive|periodic` (transmissive);
+- with periodic boundaries the jump at `x0` is joined by a second one at x = 0;
+- eps = 1, cfl 0.4 as the other Riemann tests.
