@@ -178,7 +178,7 @@ and 3: the level a and the dispersion channel s2) is specified in `learned/SPEC.
 `learned/golden_test.py` checks that they agree: initial data bit for bit, every step from the C++ trajectory to
 3.7e-16 (rho) and 2.6e-13 (q, E, p at the GMRES tolerance 1e-14), per-face dumps to 5.6e-15, the s2 term's Fourier
 symbol to 1.2e-15, the one-step 3x3 Fourier matrices against the linear model, and the gradients against finite
-differences. Item 2 (FCT bound relaxation) is round 2.
+differences. Item 2 (FCT bound relaxation) is not done yet.
 
 **Round 1 result** (`learned/ROUND1.md`, reviewed independently):
 
@@ -216,20 +216,29 @@ differences. Item 2 (FCT bound relaxation) is round 2.
     learned/twin.py        differentiable float64 JAX twin of ldo1d (run, step, training rollout)
     learned/golden_test.py C++ vs twin: initial data, teacher-forced steps, dumps, Fourier tests, gradients, benchmark
     learned/exact.py       exact references of the training problems (Riemann problems, periodic entropy waves)
-    learned/train.py       round-1 training (pools, truncated backpropagation, Adam, 4-device shard_map)
-    learned/evaluate.py    C++ suite evaluation of trained weights against host, MEC, LW-FCT, EV-FCT and S2MAX
+    learned/bands_jax.py   the exact 1D band in JAX (edges and their derivatives; band_capped for the round-2 mapping)
+    learned/train.py       training, rounds 1 and 2 (pools, truncated backpropagation, Adam, 4-device shard_map;
+                           round 2: selection sets run to the final time)
+    learned/evaluate.py    C++ suite evaluation of trained weights against host, MEC, LW-FCT, EV-FCT, S2MAX and (round 2)
+                           LW+s2f0.85, the best constant on the exact joint set
     learned/ROUND1.md      round-1 results, review and round-2 plan
+    learned/ROUND2.md      round-2 results: pressure positivity, the exact joint set, training and evaluation
     learned/weights/round1/  the two round-1 checkpoints (not adopted), their configs and training logs
+    learned/weights/round2/  the round-2 checkpoints, their configs and training logs
 
 ## How to run
 
-    python learned_dissipation/experiments/verify_prototype.py      # about 3.5 min
+    python learned_dissipation/experiments/verify_prototype.py      # about 11 min (checks 1-9)
     python learned_dissipation/experiments/run_suite.py [--quick]
-    python learned_dissipation/learned/golden_test.py               # about 5.5 min (needs jax, float64 on CPU)
+    python learned_dissipation/learned/golden_test.py               # GOLDEN_TIME (needs jax, float64 on CPU)
     XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned_dissipation/learned/train.py \
-        --out learned_dissipation/build/train/r1                    # 1-1.3 s per iteration on 4 CPUs
-    python learned_dissipation/learned/evaluate.py learned_dissipation/learned/weights/round1/r2_it250.txt --label R2 \
-        --out learned_dissipation/build/eval/r2.json --md learned_dissipation/build/eval/r2.md   # the 1D suite in C++
+        --round 1 --out learned_dissipation/build/train/r1          # round 1: 1-1.3 s per iteration on 4 CPUs
+    python learned_dissipation/learned/evaluate.py learned_dissipation/learned/weights/round1/r2_it250.txt --round 1 \
+        --label R2 --out learned_dissipation/build/eval/r2.json --md learned_dissipation/build/eval/r2.md   # in C++
+    XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned_dissipation/learned/train.py \
+        --round 2 --out learned_dissipation/build/train/r2c --iters 1200 --sel-alt --save-ckpts   # about 3 s per iteration
+    python learned_dissipation/learned/evaluate.py <weights> --round 2 --label R2N --extra-cfl 0.2,0.8 \
+        --out learned_dissipation/build/eval/r2n.json --md learned_dissipation/build/eval/r2n.md         # about 14 min
 
     python learned_dissipation/bands/first_order.py                 # about 5 min (proofs, checks, tables, figures)
     python learned_dissipation/bands/second_order.py

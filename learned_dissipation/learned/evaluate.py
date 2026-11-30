@@ -1,7 +1,13 @@
 """Evaluate trained weights with the C++ operator (host1d/main_ldo1d, dose=net) on the 1D suite.
 
-    python learned/evaluate.py <weights.txt> [--label NET] [--out results.json] [--md table.md] [--extra-N 100,200,800]
+    python learned/evaluate.py <weights.txt> --round 1|2 [--label NET] [--out results.json] [--md table.md]
+                               [--extra-N 100,200,800] [--extra-cfl 0.2,0.8]
     python learned/evaluate.py --from-json results.json [--label NET] [--out ...] [--md ...]
+
+--round 1: the round-1 host (run_suite.FIX) and mapping; --round 2: the round-2 host (run_suite.FIX2: pressure
+positivity with the floor relaxation, learned/SPEC.md section 11) for every method of the operator, the network with
+the round-2 mapping (map2=1, section 12), and the further control LW+s2f0.85 (the best constant on the exact joint
+set).  The round must match the weights: the two mappings read the network outputs differently.
 
 Runs every case of experiments/run_suite.py (the same references: exact Riemann solutions, the exact smooth and
 contact solutions, the MUSCL references of the colliding pulses and the blast) with the host fix and the Mach guard
@@ -37,11 +43,25 @@ import exact_riemann       # noqa: E402  (experiments/upstream, put on the path 
 import config as ucfg      # noqa: E402
 
 S2MAX = "LW-FCT+s2max"
-BASE = {"host": ("host", []), "MEC": ("mec", []), "LW-FCT": ("ldo", ["dose=lw"] + RS.FIX),
-        "EV-FCT": ("ldo", ["dose=ev", "cev=1"] + RS.FIX),
-        # non-learned control for the dispersion channel: LW-FCT with s2 = s2_hi = 0.75 (1 - nu^2) at every face
-        S2MAX: ("ldo", ["dose=lw", "s2=0.75"] + RS.FIX)}
+FRONT = "LW+s2f0.85"   # round 2: LW-FCT on the exact joint set with s2 = 0.85 (1 - nu^2), mu raised to mu_min
+
+
+def base_methods(rnd):
+    """The non-learned methods of a round (round 2: the round-2 host for every method of the operator)."""
+    fix = RS.FIX if rnd == 1 else RS.FIX2
+    b = {"host": ("host", []), "MEC": ("mec", []), "LW-FCT": ("ldo", ["dose=lw"] + fix),
+         "EV-FCT": ("ldo", ["dose=ev", "cev=1"] + fix),
+         # non-learned control for the dispersion channel: LW-FCT with s2 = s2_hi = 0.75 (1 - nu^2) at every face
+         S2MAX: ("ldo", ["dose=lw", "s2=0.75"] + fix)}
+    if rnd == 2:
+        b[FRONT] = ("ldo", ["dose=lw", "s2f=0.85"] + fix)
+    return b
+
+
+BASE = base_methods(1)
+RESERVED = set(BASE) | {FRONT}
 DOM = re.compile(r"faces outside (\d+)")
+POS = re.compile(r"pos_floored_final=(\d+).*pos_relax_cells=(\d+)")
 SOLVES = re.compile(r"pressure solves: (\d+), capped (\d+), worst relative residual (\S+?),")
 GROUPS = ("smooth", "contacts", "riemann", "other")
 
@@ -59,11 +79,13 @@ def run(test, N, method, opts, outdir, name, binary=None):
     m, s = DOM.search(p.stdout), SOLVES.search(p.stdout)
     if method == "ldo" and (m is None or s is None):
         raise RuntimeError(f"{name}: no stability-domain or pressure-solve line in the output of main_ldo1d:\n{p.stdout}")
+    ps = POS.search(p.stdout)
     return dict(rho=a[:n], u=a[n:2 * n], p=a[2 * n:3 * n], steps=int(h[4]), mean_a=float(h[14]), clips=int(h[15]),
                 mean_s2=float(h[18]), viol_joint=float(h[19]), fct_viol=float(h[16]),
                 outside=int(m.group(1)) if m else 0, finite=bool(np.all(np.isfinite(a[:3 * n]))),
                 solves=int(s.group(1)) if s else 0, capped=int(s.group(2)) if s else 0,
-                relres=float(s.group(3)) if s else 0.0)
+                relres=float(s.group(3)) if s else 0.0,
+                floored=int(ps.group(1)) if ps else 0, relaxed=int(ps.group(2)) if ps else 0)
 
 
 def check(d, method):
@@ -148,7 +170,12 @@ def summarize(res, label, weights, ok_all, n_expected):
             c["solves"] += r["solves"]
             c["worst_relres"] = max(c["worst_relres"], r["relres"])
             c["cases"].append(f"{k} {r['capped']}/{r['solves']}")
-    return dict(weights=weights, label=label, all_checks_ok=bool(ok_all), n_suite=len(suite),
+    front = {}
+    if all(FRONT in res[k] for k in suite):
+        front = dict(geo_mean_ratio_vs_front_suite=geo(res, suite, label, FRONT),
+                     geo_mean_ratio_front_vs_s2max_suite=geo(res, suite, FRONT, S2MAX),
+                     wins_vs_front=int(sum(res[k][label]["L1"] < res[k][FRONT]["L1"] for k in suite)))
+    return dict(weights=weights, label=label, all_checks_ok=bool(ok_all), n_suite=len(suite), **front,
                 geo_mean_ratio_vs_lw_suite=geo(res, suite, label, lw),
                 geo_mean_ratio_s2max_vs_lw_suite=geo(res, suite, S2MAX, lw),
                 geo_mean_ratio_vs_s2max_suite=geo(res, suite, label, S2MAX),
@@ -166,8 +193,8 @@ def evaluate(args):
     RS.build()
     os.makedirs(RS.RUNS, exist_ok=True)
     W = os.path.abspath(args.weights)
-    methods = dict(BASE)
-    methods[args.label] = ("ldo", ["dose=net", f"weights={W}"] + RS.FIX)
+    methods = base_methods(args.round)
+    methods[args.label] = ("ldo", ["dose=net", f"weights={W}"] + (RS.FIX if args.round == 1 else ["map2=1"] + RS.FIX2))
     cases = RS.cases(False)
     n_expected = len(cases)
     if [c["name"] for c in cases] != suite_names():
@@ -182,7 +209,14 @@ def evaluate(args):
     for N in [int(v) for v in args.extra_N.split(",") if v]:
         for c in riemann_cases(N):
             c["name"] = f"{c['name']}_N{N}"
-            c["skip_base"] = ("host", "MEC", "EV-FCT")   # LW-FCT, LW-FCT+s2max and the network only
+            c["skip_base"] = ("host", "MEC", "EV-FCT")   # LW-FCT, the controls and the network only
+            c["extra_case"] = True
+            cases.append(c)
+    for cfl in [float(v) for v in args.extra_cfl.split(",") if v]:   # the Riemann problems at N = 400, other cfl
+        for c in riemann_cases(400):
+            c["name"] = f"{c['name']}_cfl{cfl:g}"
+            c["skip_base"] = ("host", "MEC", "EV-FCT")
+            c["extra"] = [f"cfl={cfl!r}"]
             c["extra_case"] = True
             cases.append(c)
 
@@ -211,7 +245,7 @@ def evaluate(args):
                 if meth == "ldo":
                     r.update(mean_a=d["mean_a"], mean_s2=d["mean_s2"], viol_joint=d["viol_joint"],
                              outside=d["outside"], clips=d["clips"], capped=d["capped"], solves=d["solves"],
-                             relres=d["relres"])
+                             relres=d["relres"], floored=d["floored"], relaxed=d["relaxed"])
                 row[label] = r
             row["_extra"] = bool(c.get("extra_case"))
             res[c["name"]] = row
@@ -240,7 +274,7 @@ def from_json(args):
     missing = [m for m in ("LW-FCT", S2MAX) if m not in first]
     if missing:
         sys.exit(f"{args.from_json}: no {' and '.join(missing)} results (written before the control was added)")
-    labels = [m for m in first if not m.startswith("_") and m not in BASE]
+    labels = [m for m in first if not m.startswith("_") and m not in RESERVED]
     if args.label not in labels:
         if len(labels) != 1:
             sys.exit(f"{args.from_json}: pick the network with --label from {labels}")
@@ -258,14 +292,19 @@ def main():
     ap.add_argument("--label", default=None, help="name of the network column (default NET)")
     ap.add_argument("--out", default=None)
     ap.add_argument("--md", default=None)
+    ap.add_argument("--round", type=int, choices=(1, 2), default=None,
+                    help="host and mapping of the weights (required unless --from-json): 1 = round 1, 2 = round 2")
     ap.add_argument("--extra-N", default="100,200,800")
+    ap.add_argument("--extra-cfl", default="", help="the Riemann problems again at N = 400 with these cfl numbers")
     ap.add_argument("--from-json", default=None, help="recompute summary and table from stored results")
     args = ap.parse_args()
     if (args.weights is None) == (args.from_json is None):
         ap.error("give either the weights or --from-json")
+    if args.from_json is None and args.round is None:
+        ap.error("--round 1|2 is required: the two rounds map the network outputs differently")
     if args.from_json is None and args.label is None:
         args.label = "NET"
-    if args.label is not None and (args.label in BASE or args.label.startswith("_")):
+    if args.label is not None and (args.label in RESERVED or args.label.startswith("_")):
         ap.error(f"--label {args.label}: the baseline names and names starting with '_' are reserved")
     res, ok_all, n_expected, W = from_json(args) if args.from_json else evaluate(args)
     summary = summarize(res, args.label, W, ok_all, n_expected)
@@ -279,10 +318,13 @@ def main():
 
 
 def write_md(res, label, summary, path):
-    labels = ["host", "MEC", "LW-FCT", "EV-FCT", S2MAX, label]
+    has_front = "geo_mean_ratio_vs_front_suite" in summary
+    labels = ["host", "MEC", "LW-FCT", "EV-FCT", S2MAX] + ([FRONT] if has_front else []) + [label]
     g = summary["groups"]
     c1 = summary["geo_mean_contacts_once"]
-    lines = [f"# 1D suite: L1(rho) of the learned dose `{label}` (host fix, Mach guard)", "",
+    host = ("round-2 host: host fix with pressure positivity and the floor relaxation, Mach guard; map2"
+            if has_front else "host fix, Mach guard")   # only round 2 has the control LW+s2f0.85
+    lines = [f"# 1D suite: L1(rho) of the learned dose `{label}` ({host})", "",
              f"weights: `{os.path.relpath(summary['weights'], ROOT) if os.path.isabs(summary['weights']) else summary['weights']}`; "
              f"all run checks passed: {summary['all_checks_ok']}", "",
              f"Geometric mean of L1 / L1(LW-FCT) over the {summary['n_suite']} suite cases: {label} "
@@ -292,8 +334,13 @@ def write_md(res, label, summary, path):
              f"{summary['wins_vs_lw']} and than {S2MAX} on {summary['wins_vs_s2max']} of {summary['n_suite']} cases "
              f"({S2MAX} better than LW-FCT on {summary['s2max_wins_vs_lw']}).  With the {g['contacts']['n']} contact cases "
              f"counted once: {label} / LW-FCT {c1['net_vs_lw']:.4f}, {S2MAX} / LW-FCT {c1['s2max_vs_lw']:.4f}, {label} / "
-             f"{S2MAX} {c1['net_vs_s2max']:.4f}.", "",
-             f"| group | cases | {S2MAX} / LW-FCT | {label} / LW-FCT | {label} / {S2MAX} |", "|---|---|---|---|---|"]
+             f"{S2MAX} {c1['net_vs_s2max']:.4f}.", ""]
+    if has_front:
+        lines += [f"Against the best constant on the exact joint set, {FRONT} (whose ratio to {S2MAX} is "
+                  f"{summary['geo_mean_ratio_front_vs_s2max_suite']:.4f}): {label} / {FRONT} "
+                  f"{summary['geo_mean_ratio_vs_front_suite']:.4f}, better on {summary['wins_vs_front']} of "
+                  f"{summary['n_suite']} cases.", ""]
+    lines += [f"| group | cases | {S2MAX} / LW-FCT | {label} / LW-FCT | {label} / {S2MAX} |", "|---|---|---|---|---|"]
     for name in GROUPS:
         v = g[name]
         lines.append(f"| {name} | {v['n']} | {v['s2max_vs_lw']:.4f} | {v['net_vs_lw']:.4f} | {v['net_vs_s2max']:.4f} |")
