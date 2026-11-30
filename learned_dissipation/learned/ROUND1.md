@@ -123,9 +123,12 @@ Geometric means:
 |---|---|---|---|---|---|---|
 | S2MAX / LW-FCT | 0.7348 | 0.7411 | 0.509 | 0.678 | 0.892 | 0.947 |
 | R1 / S2MAX | 1.0149 | 1.0169 | 0.990 | 0.997 | 1.039 | 1.000 |
-| R2 / S2MAX | 0.9657 | | | | 0.924 | |
+| R2 / S2MAX | 0.9657 | 0.9622 | 1.000 | 1.000 | 0.924 | 1.027 |
 
-R1 / S2MAX without CollidingStreams: 1.0006. R2 / S2MAX without CollidingStreams: 0.9963.
+R1 / S2MAX without CollidingStreams: 1.0006. R2 / S2MAX without CollidingStreams: 0.9963. Wins over S2MAX: R1 on 9
+of 21 cases, R2 on 11. These tables are produced by
+`evaluate.py learned/weights/round1/{r1_it500,r2_it250}.txt`. A rerun of R1 reproduced the first evaluation bit for
+bit.
 
 Further suite results:
 - Constant networks reproduce the two doses bit for bit on all 21 cases: (a = -1, t = 1) gives S2MAX and
