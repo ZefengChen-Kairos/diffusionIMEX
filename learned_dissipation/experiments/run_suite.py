@@ -43,6 +43,10 @@ RIEMANN = {   # name: (test id, left, right, x0, T)
 }
 
 FIX = ["ce=1", "jacobi=1", "warm=1", "picard=3"]   # host fix: conservative energy, converged pressure solve, 3 Picard
+FIX2 = FIX + ["pos=1", "prelax=1"]   # round-2 host: the host fix with pressure positivity and the floor relaxation
+                                     # (learned/SPEC.md, section 11); FIX and METHODS stay the round-1 host, so that
+                                     # the stored results remain reproducible
+FIX2_PAPER = FIX + ["pos=1"]         # the paper's positivity method alone (no floor relaxation), for comparison
 METHODS = {   # label: (method, options)
     "HLLC1": ("hllc1", []),
     "host": ("host", []),

@@ -29,6 +29,30 @@
    matrix (cpp_matrix: test wave with var=rho|u|p, M=) against the model and its spectral radius on the guard curve;
    outside the domain the C++ is unstable (so the domain is needed); rptwoshocks N=200 at cfl 0.9 with the host fix is
    stable with the Mach guard and unstable without it; the refused configurations exit with status 2.
+8. Pressure positivity, round 2 (learned/SPEC.md, section 11; round-2 host run_suite.FIX2 = FIX + pos=1 prelax=1, the
+   paper's method alone run_suite.FIX2_PAPER = FIX + pos=1):
+   a. pos=0 and FIX2 write identical output files wherever the FIX2 run floors and relaxes nothing (pos_floored_solve =
+      pos_floored_final = pos_relax_cells = 0; the relaxation can remove a negative internal energy before any cell
+      counts as floored): host fix, LW-FCT, LW-FCT with s2 = 0.75 and dose=net (random network, seed 1) on the 10
+      Riemann problems of run_suite.RIEMANN (N = 400) and smooth (N = 100, cfl 0.4); the runs that floor are listed
+      (no p-floor clips, converged Newton solves, finite state);
+   b. positivity cases (LW-FCT, S2MAX = LW-FCT with s2 = 0.75, net; N = 400): rptwoshocks at cfl 0.25 and 0.1, dblrare,
+      rp with rho = 1, p = 0.4, u = -+3 (T = 0.15), periodic rp with rho = 1, p = 0.1, u = +-2 (T = 0.5): no p-floor clips
+      (slot 15), no non-converged Newton solve, finite state, viol_joint < 1e-14, FCT bounds < 1e-12, on the periodic
+      rp mass, momentum and energy conserved to 1e-13 relative (and pos=0 there: its clips create energy); the Theorem 1
+      bounds pos_min_p >= theta p_eps (1 - 1e-12) and pos_margin >= -1e-12 p_eps on converged solves (gtol 1e-14,
+      grestart N+8: they hold up to the linear-solve error divided by the slope M, so the run at the default gtol 1e-10
+      is reported, not checked); the number of floored cells, Newton iterations (mean, max) and L1(rho) against the
+      exact solution for pos=0 and pos=1; the same checks for the paper's method alone (FIX2_PAPER, default gtol);
+   c. the refused configurations (pos=1 with ce=0 or closure=mk, prelax=1 without pos=1, p_eps not finite or <= 0,
+      theta outside (0, 1), M0 not finite or <= 1/(gamma - 1), pnewton < 1, an unknown key, a key of test rp on another
+      test) exit with status 2;
+   d. the floor relaxation (FIX2) on the cases that fail without it: rp rho = 1, p = 0.4, u = -+3 at cfl 0.1 with
+      S2MAX (N = 200, T = 0.11; NaN with FIX2_PAPER) completes with a finite state and max|u| <= 6 over the whole run
+      (every state of a trace= file; round 1 reaches 66 at t = 0.014 and ends at 3); the periodic rp
+      rho = 1, p = 0.1, u = +-5 at cfl 0.1 with LW-FCT (N = 200, T = 0.2) completes and conserves mass, momentum and
+      energy to 1e-13; the LeBlanc tube (rho 1 | 1e-3, p 0.04 | 4e-11, x0 = 0.25, T = 0.9; N = 400, cfl 0.9, host dose)
+      has L1(rho) <= 6e-3 against the exact solution (pos=0 and FIX2_PAPER reported); relaxed cells > 0 in each.
 """
 import json
 import os
@@ -188,6 +212,43 @@ def run_dump(test, N, opts, tag):
     d = S.run(test, N, "ldo", opts + [f"dump={fn}"], tag)
     d["dump"] = np.fromfile(fn).reshape(-1, NREC)
     return d
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# pressure positivity (learned/SPEC.md, section 11)
+# ------------------------------------------------------------------------------------------------------------------
+P_EPS, THETA = 1e-7, 0.9                               # defaults of ldo1d::Params (peps=, ptheta=)
+CONVERGED = ["gtol=1e-14", "gmaxit=100000"]           # with grestart=N+8: converged pressure solves (as the golden test)
+POS_CASES = (   # label, test, keys, exact Riemann data (left, right, x0, T) or None (periodic: the waves interact)
+    ("rptwoshocks cfl 0.25", "rptwoshocks", ["cfl=0.25"], ((1.0, 2.0, 0.1), (1.0, -2.0, 0.1), 0.5, 0.8)),
+    ("rptwoshocks cfl 0.1", "rptwoshocks", ["cfl=0.1"], ((1.0, 2.0, 0.1), (1.0, -2.0, 0.1), 0.5, 0.8)),
+    ("dblrare", "dblrare", [], ((1.0, -2.0, 0.4), (1.0, 2.0, 0.4), 0.5, 0.15)),
+    ("rp u=-+3 p=0.4", "rp", ["rL=1", "rR=1", "pL=0.4", "pR=0.4", "uL=-3", "uR=3", "T=0.15"],
+     ((1.0, -3.0, 0.4), (1.0, 3.0, 0.4), 0.5, 0.15)),
+    ("rp periodic u=+-2 p=0.1", "rp", ["bc=periodic", "rL=1", "rR=1", "pL=0.1", "pR=0.1", "uL=2", "uR=-2", "T=0.5"], None),
+)
+
+
+def run_pos(test, N, opts, tag):
+    """main_ldo1d, method ldo: output file (bytes, header, rho, u, p) and the 'positivity:' line (dict; None if absent)."""
+    out = os.path.join(S.RUNS, f"{tag}.bin")
+    r = subprocess.run([S.BIN, test, str(N), "ldo", *opts, f"out={out}"], capture_output=True, text=True, check=True)
+    with open(out, "rb") as f:
+        data = f.read()
+    raw = np.frombuffer(data, dtype=np.float64)
+    n = int(raw[0])
+    pos = None
+    for ln in r.stdout.splitlines():
+        if ln.startswith("positivity:"):
+            pos = {k: float(v) for k, v in (t.split("=") for t in ln.split()[1:])}
+    return dict(bytes=data, h=raw[:20], rho=raw[20:20 + n], state=raw[20:], steps=int(raw[4]), pos=pos)
+
+
+def pos_summary(d):
+    """Floored cells and Newton iterations (mean per solve, max) of a pos=1 run (picard = 3 solves per step)."""
+    ps = d["pos"]
+    return (f"floored {int(ps['pos_floored_solve'])}/{int(ps['pos_floored_final'])} (solves/final), Newton "
+            f"{ps['pos_newton'] / max(3 * d['steps'], 1):.3f}/{int(ps['pos_newton_max'])} (mean/max)")
 
 
 def main():
@@ -383,6 +444,132 @@ def main():
                             capture_output=True).returncode for keys in refused]
     check("refused configurations exit with status 2", all(c == 2 for c in codes),
           " ".join(f"[{' '.join(k for k in keys if not k.startswith('weights='))}]:{c}" for keys, c in zip(refused, codes)))
+
+    # 8. pressure positivity, round 2 (learned/SPEC.md, section 11)
+    # 8a. pos=0 and pos=1 identical wherever the pos=1 run floors nothing
+    doses8 = (("host fix", ["dose=host"]), ("LW-FCT", ["dose=lw"]), ("LW-FCT+s2=0.75", ["dose=lw", "s2=0.75"]),
+              ("net", ["dose=net", f"weights={nets[0]}"]))
+    floored = []
+    for test, N, extra in [(c[0], 400, []) for c in S.RIEMANN.values()] + [("smooth", 100, ["cfl=0.4"])]:
+        same, notes = True, []
+        for label, dose in doses8:
+            d0 = run_pos(test, N, dose + S.FIX + extra, "v_pos0")
+            d1 = run_pos(test, N, dose + S.FIX2 + extra, "v_pos1")
+            if (d1["pos"]["pos_floored_solve"] == 0 and d1["pos"]["pos_floored_final"] == 0
+                    and d1["pos"]["pos_relax_cells"] == 0):
+                ident = d0["bytes"] == d1["bytes"]
+                same &= ident
+                notes.append(f"{label} {'identical' if ident else 'DIFFERENT'}")
+            else:
+                floored.append((test, N, label, d0, d1))
+                notes.append(f"{label} floors or relaxes")
+        check(f"pos=0 vs FIX2 output files where nothing floors or relaxes: {test} N={N}", same, "; ".join(notes))
+    okf = all(d1["h"][15] == 0 and d1["pos"]["pos_nonconv"] == 0 and np.all(np.isfinite(d1["state"]))
+              for _, _, _, _, d1 in floored)
+    check("pos=1 runs of 8a that floor: no p-floor clips, converged Newton solves, finite", okf,
+          "; ".join(f"{t} N={n} {lab}: {pos_summary(d1)}, steps {d1['steps']} (pos=0: {d0['steps']}, "
+                    f"{int(d0['h'][15])} clips)" for t, n, lab, d0, d1 in floored) or "no run floors")
+    # 8b. positivity cases with the round-2 host
+    doses8b = (("LW-FCT", ["dose=lw"]), ("S2MAX", ["dose=lw", "s2=0.75"]), ("net", ["dose=net", f"weights={nets[0]}"]))
+    N = 400
+    xr = (np.arange(N) + 0.5) / N
+    S.ucfg.EPS = 1.0
+    for label, test, keys, ex in POS_CASES:
+        rex = exact_riemann.solve(xr, ex[3], ex[2], ex[0], ex[1])[0] if ex else None
+        periodic = "bc=periodic" in keys
+        for dl, dose in doses8b:
+            d1 = run_pos(test, N, keys + dose + S.FIX2, "v_pos1")                                   # default gtol
+            dc = run_pos(test, N, keys + dose + S.FIX2 + CONVERGED + [f"grestart={N + 8}"], "v_pos1c")   # converged
+            dp = run_pos(test, N, keys + dose + S.FIX2_PAPER, "v_pos1p")                            # paper alone
+            d0 = run_pos(test, N, keys + dose + S.FIX, "v_pos0")                                    # round 1
+            fails, drift = [], {}
+            for d, how in ((d1, "default gtol"), (dc, "gtol 1e-14"), (dp, "prelax=0")):
+                h, ps = d["h"], d["pos"]
+                if h[15] != 0:
+                    fails.append(f"{how}: {int(h[15])} p-floor clips")
+                if ps["pos_nonconv"] != 0:
+                    fails.append(f"{how}: {int(ps['pos_nonconv'])} non-converged Newton solves")
+                if not (np.all(np.isfinite(d["state"])) and np.all(np.isfinite(h))):
+                    fails.append(f"{how}: non-finite state")
+                if not h[19] < 1e-14:
+                    fails.append(f"{how}: viol_joint {h[19]:.1e}")
+                if not h[16] < 1e-12:
+                    fails.append(f"{how}: FCT bound violation {h[16]:.1e}")
+                if periodic:
+                    drift[how] = np.abs(h[8:11] - h[5:8]) / np.maximum(np.abs(h[5:8]), 1.0)
+                    if not drift[how].max() < 1e-13:
+                        fails.append(f"{how}: conservation drift {drift[how].max():.1e}")
+            # Theorem 1 / Corollary 1 hold up to the linear-solve error divided by M: checked on converged solves
+            pc, pd = dc["pos"], d1["pos"]
+            rmin, rmar = pc["pos_min_p"] / (THETA * P_EPS) - 1.0, pc["pos_margin"] / P_EPS
+            if not rmin >= -1e-12:
+                fails.append(f"gtol 1e-14: min p / (theta p_eps) - 1 = {rmin:.1e}")
+            if not rmar >= -1e-12:
+                fails.append(f"gtol 1e-14: Theorem 1 margin {rmar:.1e} p_eps")
+            info = (f"clips 0, nonconv 0, viol_joint {max(d1['h'][19], dc['h'][19]):.1e}, fct "
+                    f"{max(d1['h'][16], dc['h'][16]):.1e}; gtol 1e-14: min p/(theta p_eps) - 1 = {rmin:+.1e}, margin "
+                    f"{rmar:+.1e} p_eps (default gtol: {pd['pos_min_p'] / (THETA * P_EPS) - 1.0:+.1e}, "
+                    f"{pd['pos_margin'] / P_EPS:+.1e} p_eps)")
+            if periodic:
+                info += "; drift (mass, momentum, energy) " + " ".join(f"{v:.1e}" for v in drift["default gtol"])
+            check(f"positivity (FIX2): {label}, {dl}", not fails, "; ".join(fails) if fails else info)
+            L1 = [f"{np.mean(np.abs(d['rho'] - rex)):.4e}" if rex is not None else "-" for d in (d0, dp, d1)]
+            print(f"      {label}, {dl}: FIX2 {pos_summary(d1)}, relaxed cells {int(d1['pos']['pos_relax_cells'])}, "
+                  f"steps {d1['steps']} (pos=0 {d0['steps']}, {int(d0['h'][15])} p-floor clips); L1(rho) vs exact: "
+                  f"pos=0 {L1[0]}, prelax=0 {L1[1]}, FIX2 {L1[2]}")
+            if periodic:   # round 1 on the same case: its clips create energy
+                h0 = d0["h"]
+                dE0 = abs(h0[10] - h0[7]) / max(abs(h0[7]), 1.0)
+                check(f"pos=0 (round 1) clips break energy conservation: {label}, {dl}", h0[15] == 0 or dE0 > 1e-13,
+                      f"pos=0: {int(h0[15])} p-floor clips, energy drift {dE0:.1e}; pos=1: 0 clips, energy drift "
+                      f"{drift['default gtol'][2]:.1e}")
+    # 8c. refused positivity configurations: exit status 2
+    refused8 = (["pos=1"], ["pos=1", "ce=0", "picard=3"], ["pos=1", *S.FIX, "closure=mk"], ["prelax=1", *S.FIX],
+                ["pos=1", *S.FIX, "unknownkey=1"], ["pos=1", *S.FIX, "bc=periodic"], ["pos=1", *S.FIX, "x0=0.3"]) \
+        + tuple(["pos=1", *S.FIX, k] for k in ("peps=0", "peps=-1e-7", "peps=nan", "peps=inf", "ptheta=0", "ptheta=1",
+                                                "ptheta=1.5", "pm0=2.5", "pm0=1", "pm0=inf", "pnewton=0"))
+    codes = [subprocess.run([S.BIN, "sod", "50", "ldo", *keys, f"out={os.path.join(S.RUNS, 'v_ref.bin')}"],
+                            capture_output=True).returncode for keys in refused8]
+    ok_run = subprocess.run([S.BIN, "sod", "50", "ldo", *S.FIX2, f"out={os.path.join(S.RUNS, 'v_ref.bin')}"],
+                            capture_output=True).returncode
+    check("positivity: refused configurations exit with status 2 (FIX2 itself runs)",
+          all(c == 2 for c in codes) and ok_run == 0,
+          " ".join(f"[{' '.join(k for k in keys if k not in S.FIX)}]:{c}" for keys, c in zip(refused8, codes))
+          + f"; FIX2: {ok_run}")
+    # 8d. the floor relaxation on the cases that fail without it
+    near = ["rL=1", "rR=1", "pL=0.4", "pR=0.4", "uL=-3", "uR=3", "T=0.11", "cfl=0.1", "dose=lw", "s2=0.75"]
+    trc = os.path.join(S.RUNS, "v_relax.trace")
+    d2 = run_pos("rp", 200, near + S.FIX2 + [f"trace={trc}"], "v_relax")
+    rec = np.fromfile(trc).reshape(-1, 3 + 4 * 200)          # steps t dt | rho q E p of every state of the run
+    os.remove(trc)
+    u2 = np.abs(rec[:, 3 + 200:3 + 400] / np.maximum(rec[:, 3:3 + 200], 1e-12))
+    dpp = run_pos("rp", 200, near + S.FIX2_PAPER, "v_relaxp")
+    good = (np.all(np.isfinite(d2["state"])) and np.all(np.isfinite(d2["h"])) and u2.max() <= 6.0
+            and d2["pos"]["pos_relax_cells"] > 0 and d2["h"][15] == 0)
+    check("floor relaxation: near-vacuum rp u=-+3 p=0.4, cfl 0.1, S2MAX, N=200 completes", good,
+          f"max|u| over the run {u2.max():.3f} ({len(rec)} states), relaxed cells {int(d2['pos']['pos_relax_cells'])}, {pos_summary(d2)}; prelax=0: "
+          f"{'finite' if np.all(np.isfinite(dpp['state'])) else 'non-finite'}, steps {dpp['steps']}")
+    per = ["bc=periodic", "rL=1", "rR=1", "pL=0.1", "pR=0.1", "uL=5", "uR=-5", "T=0.2", "cfl=0.1", "dose=lw"]
+    d2 = run_pos("rp", 200, per + S.FIX2, "v_relax")
+    h = d2["h"]
+    drift = np.abs(h[8:11] - h[5:8]) / np.maximum(np.abs(h[5:8]), 1.0)
+    good = (np.all(np.isfinite(d2["state"])) and drift.max() < 1e-13 and d2["pos"]["pos_relax_cells"] > 0
+            and h[15] == 0)
+    check("floor relaxation: periodic rp u=+-5 p=0.1, cfl 0.1, LW-FCT, N=200 completes, conservative", good,
+          f"drift (mass, momentum, energy) {' '.join(f'{v:.1e}' for v in drift)}, relaxed cells "
+          f"{int(d2['pos']['pos_relax_cells'])}, converted energy {d2['pos']['pos_relax_energy']:.3e}")
+    lb = ["rL=1", "uL=0", "pL=0.04", "rR=1e-3", "uR=0", "pR=4e-11", "x0=0.25", "T=0.9", "cfl=0.9", "dose=host"]
+    xr = (np.arange(400) + 0.5) / 400
+    rex = exact_riemann.solve(xr, 0.9, 0.25, (1.0, 0.0, 0.04), (1e-3, 0.0, 4e-11))[0]
+    L1 = {}
+    for how, opts in (("FIX2", S.FIX2), ("prelax=0", S.FIX2_PAPER), ("pos=0", S.FIX)):
+        d = run_pos("rp", 400, lb + opts, "v_relax")
+        L1[how] = float(np.mean(np.abs(d["rho"] - rex)))
+        if how == "FIX2":
+            nrel = d["pos"]["pos_relax_cells"]
+    check("floor relaxation: LeBlanc tube, N=400, cfl 0.9, host dose: L1(rho) <= 6e-3", L1["FIX2"] <= 6e-3 and nrel > 0,
+          f"L1(rho): FIX2 {L1['FIX2']:.3e} (relaxed cells {int(nrel)}), prelax=0 {L1['prelax=0']:.3e}, "
+          f"pos=0 {L1['pos=0']:.3e}")
     print("ALL PASS" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1
 

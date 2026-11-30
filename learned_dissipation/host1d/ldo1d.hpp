@@ -30,7 +30,16 @@
 //     nu_f <= nu_limit(M_f) at every face (the Mach guard: on by default with the host fix, Params::mach_guard),
 //     and advective_flux() counts the faces outside the domain (Stats::dom_faces). The guard binds only where the
 //     local Mach number exceeds 1.5 and nu exceeds 0.7, so every result outside that regime is unchanged. ce=1
-//     requires picard = 3 (with 2 lagged iterations it is unstable even at s2 = 0 on the capped band, at M ~ 0.6-1).
+//     requires picard = 3 (with 2 lagged iterations it is unstable even at s2 = 0 on the capped band, at M ~ 0.6-1);
+//   * pressure positivity, round 2 (learned/SPEC.md, section 11; arXiv:2608.15837, sections 3.4-3.5; Params::positivity,
+//     requires ce=1): the pressure floor p_eps is built into each Picard iteration's pressure solve by the steep-slope
+//     modification V_mod of the internal-energy relation V(p) = p / (gamma - 1) below p_eps, solved by a semi-smooth
+//     Newton iteration over the floored set (positivity_solve); the final pressure of the conservative energy update
+//     is V_mod^{-1}(E - k). Nothing is clipped, so mass, momentum and energy stay conservative; a floored cell stores
+//     the positive surrogate pressure (cell_pressure). Where no cell is floored, every result is the round-1 one bit
+//     for bit. The floor relaxation (Params::pos_relax, not in the paper) then relaxes every cell with negative internal
+//     energy E - k together with its two neighbours toward their mass-weighted mean velocity, just far enough to turn
+//     the debt into kinetic energy released by the triple, conserving mass, momentum and energy (relax_floored).
 #include <cmath>
 #include <algorithm>
 #include <functional>
@@ -73,6 +82,13 @@ struct Params {
     const Net* net = nullptr;   // Dose::net: the network (8 inputs, 2 outputs; not owned)
     double s2_const = 0.0;      // s2 of the non-network doses, clamped into [s2_lo, s2_hi] per face (0: no dispersion term)
     int mach_guard = -1;        // run(): limit dt to the validated (M, nu) domain; -1: on iff cons_energy, 0: off, 1: on
+    // pressure positivity (learned/SPEC.md, section 11; needs cons_energy)
+    bool positivity = false;              // steep-slope floor in the pressure solve, V_mod^{-1} for the final pressure
+    double p_eps = 1e-7;                  // pressure floor p_eps
+    double pos_theta = 0.9;               // target floor theta p_eps of the slope rule (Corollary 1), theta in (0, 1)
+    double pos_M0 = 1e6 / (GAMMA - 1.0);  // baseline steep slope M0 > 1/(gamma - 1)
+    int pos_newton = 50;                  // max semi-smooth Newton iterations per pressure solve
+    bool pos_relax = false;               // floor relaxation of cells with negative internal energy (needs positivity)
 };
 
 // Upper edge of the admissible band for the coupled step: 1, or the 2-Picard cap (derived for ce=0, s2 in [-2, 0],
@@ -125,7 +141,12 @@ inline bool guard_on(const Params& P) { return P.mach_guard < 0 ? P.cons_energy 
 // Configurations the operator refuses (std::invalid_argument): fewer than 1 Picard iteration; the conservative energy
 // update with picard != 3 (picard = 2 is unstable even at s2 = 0 on the capped band, e.g. +2.8e-3 per step at nu = 0.6,
 // M = 1, mu = 1; other counts are not validated); the network dose or a dispersion term with the MK closure (the band
-// analysis with s2 covers the DK closure only); the Mach guard on a configuration without a validated domain.
+// analysis with s2 covers the DK closure only); the Mach guard on a configuration without a validated domain; pressure
+// positivity with the upstream reassembly (ce=0, not conservative) or with the MK closure (its terms make the
+// off-diagonal entries of T sign-indefinite, so Theorem 1 does not hold); the floor relaxation without positivity; and
+// positivity parameters outside their range (p_eps not finite or <= 0, theta outside (0, 1), M0 not finite or
+// <= 1/(gamma - 1), pos_newton < 1; refused also with positivity off, as listed in learned/SPEC.md, section 11; NaN is
+// refused).
 inline void check_config(const Params& P) {
     const imex1d::Params& H = P.host;
     if (H.picard < 1) throw std::invalid_argument("ldo1d: picard must be >= 1");
@@ -136,6 +157,20 @@ inline void check_config(const Params& P) {
         throw std::invalid_argument("ldo1d: the network dose and the dispersion term need the DK closure");
     if (P.mach_guard > 0 && !stability_domain(P).ok)
         throw std::invalid_argument("ldo1d: no validated stability domain for this configuration (Mach guard)");
+    if (P.positivity && !P.cons_energy)
+        throw std::invalid_argument("ldo1d: pressure positivity (pos=1) needs the conservative energy update (ce=1); "
+                                    "the upstream reassembly is not conservative (learned/SPEC.md, section 11)");
+    if (P.positivity && H.closure == Closure::mk)
+        throw std::invalid_argument("ldo1d: pressure positivity (pos=1) needs the DK closure: the MK terms make the "
+                                    "off-diagonal entries of T sign-indefinite, so Theorem 1 does not hold");
+    if (P.pos_relax && !P.positivity)
+        throw std::invalid_argument("ldo1d: the floor relaxation (prelax=1) needs pressure positivity (pos=1)");
+    if (!(P.p_eps > 0.0 && std::isfinite(P.p_eps)))
+        throw std::invalid_argument("ldo1d: the pressure floor p_eps must be finite and > 0");
+    if (!(P.pos_theta > 0.0 && P.pos_theta < 1.0)) throw std::invalid_argument("ldo1d: pos_theta must be in (0, 1)");
+    if (!(P.pos_M0 > 1.0 / (GAMMA - 1.0) && std::isfinite(P.pos_M0)))
+        throw std::invalid_argument("ldo1d: pos_M0 must be finite and > 1/(gamma - 1)");
+    if (P.pos_newton < 1) throw std::invalid_argument("ldo1d: pos_newton must be >= 1");
 }
 
 struct Stats {
@@ -154,6 +189,18 @@ struct Stats {
     double dom_excess = 0.0;               // max over faces of nu - nu_limit(M_f) (0 if every face is inside)
     double max_mach = 0.0;                 // largest face Mach number M_f = max(M_L, M_R)
     long guard_steps = 0;                  // steps whose dt the Mach guard reduced
+    // pressure positivity (learned/SPEC.md, section 11; only with Params::positivity)
+    long pos_floored_solve = 0;            // cells with p < p_eps after each solve, summed over solves
+    long pos_floored_final = 0;            // cells on the floored branch of the final pressure, summed over steps
+    long pos_newton = 0;                   // semi-smooth Newton iterations (branch solves), summed over solves
+    long pos_newton_max = 0;               // the largest number of Newton iterations of one solve
+    long pos_nonconv = 0;                  // solves that stopped at pos_newton iterations without converging
+    double pos_min_p = std::numeric_limits<double>::infinity();   // smallest pressure of any solve or final pressure
+    double pos_margin = std::numeric_limits<double>::infinity();  // smallest Theorem 1 margin over solves,
+                                           // min_i p_i - min(p_eps, p_eps + (b_min - V(p_eps)) / M)
+    double pos_M_max = 0.0;                // largest slope used (M of a solve, M_f of a final pressure)
+    long pos_relax_cells = 0;              // cells relaxed by the floor relaxation (debt cells), summed over steps
+    double pos_relax_energy = 0.0;         // kinetic energy turned into internal energy by it, sum of R dx over steps
 };
 
 // s2 range of the output mapping (learned/SPEC.md, section 4). [nu^2, mu_upper] x [s2_lo, s2_hi] lies inside the
@@ -172,7 +219,8 @@ inline double smooth_phi(double a, double b, double ref) {
 }
 
 // Face features x[0..7] of face f (learned/SPEC.md, section 2) from the per-cell primitive values
-// rho_c = max(rho, RHO_MIN), u_c = q / rho_c, p_c = pres(rho, q, E, eps), read through Ext on the stencil
+// rho_c = max(rho, RHO_MIN), u_c = q / rho_c, p_c = cell_pressure(S, c, P) (imex1d::pres without positivity; learned/
+// SPEC.md, section 11), read through Ext on the stencil
 // c_k = f-2+k, k = 0..3. nu = lam * max(|u_1|, |u_2|, SMALL).
 inline void face_features(const Ext& rc, const Ext& uc, const Ext& pc, int f, double lam, double nu,
                           double x[kFeatures])
@@ -302,6 +350,20 @@ inline double s_of_level(double a, double smax, double lam, double mu_hi = 1.0) 
     return smax + a * (smax - lam * smax * smax);
 }
 
+// Pressure of a stored state (learned/SPEC.md, section 11), used wherever round 1 recomputed imex1d::pres from the state
+// (run(): sound speed and Mach guard; advective_flux: cell Mach numbers and feature pressure; the EV entropy).
+// Without positivity: imex1d::pres. With positivity: imex1d::pres where the conserved values give a pressure >= p_eps
+// (computed exactly as in imex1d::pres, without its floor); otherwise (a floored cell, whose stored internal energy E - k
+// can be small or negative, or NaN) the stored pressure S.p, the positive surrogate V_mod^{-1}(E - k) of step().
+inline double cell_pressure(const State& S, int i, const Params& P) {
+    const double eps = P.host.eps;
+    if (P.positivity) {
+        const double raw = (GAMMA - 1.0) * (S.E[i] - eps * 0.5 * S.q[i] * S.q[i] / std::max(S.rho[i], RHO_MIN));
+        if (!(raw >= P.p_eps)) return S.p[i];
+    }
+    return imex1d::pres(S.rho[i], S.q[i], S.E[i], eps);
+}
+
 inline void advective_flux(const State& S, const Params& P, double dt, Ctx& cx,
                            Vec& Fr, Vec& Fm, Vec& FE)
 {
@@ -323,7 +385,7 @@ inline void advective_flux(const State& S, const Params& P, double dt, Ctx& cx,
     Vec Mc(N);
     for (int i = 0; i < N; ++i) {
         const double rr = std::max(S.rho[i], RHO_MIN);
-        const double cc = std::sqrt(GAMMA * imex1d::pres(S.rho[i], S.q[i], S.E[i], H.eps) / (H.eps * rr));
+        const double cc = std::sqrt(GAMMA * cell_pressure(S, i, P) / (H.eps * rr));
         Mc[i] = std::fabs(S.q[i] / rr) / cc;
     }
     const Ext mce{Mc, N, H.bc};
@@ -338,7 +400,7 @@ inline void advective_flux(const State& S, const Params& P, double dt, Ctx& cx,
         for (int i = 0; i < N; ++i) {
             rc[i] = std::max(S.rho[i], RHO_MIN);
             uc[i] = S.q[i] / rc[i];
-            pc[i] = imex1d::pres(S.rho[i], S.q[i], S.E[i], H.eps);
+            pc[i] = cell_pressure(S, i, P);
             const double kc = 0.5 * H.eps * S.q[i] * S.q[i] / rc[i];
             gm[i] = S.q[i] * uc[i];
             ge[i] = kc * uc[i];
@@ -355,7 +417,7 @@ inline void advective_flux(const State& S, const Params& P, double dt, Ctx& cx,
         double mean = 0.0;
         for (int i = 0; i < N; ++i) {
             const double rr = std::max(S.rho[i], RHO_MIN);
-            const double pp = imex1d::pres(S.rho[i], S.q[i], S.E[i], H.eps);
+            const double pp = cell_pressure(S, i, P);
             eta[i] = entropy(rr, pp); psi[i] = eta[i] * S.q[i] / rr; mean += eta[i];
         }
         mean /= N;
@@ -521,6 +583,154 @@ inline void advective_flux(const State& S, const Params& P, double dt, Ctx& cx,
     }
 }
 
+// Pressure solve of one Picard iteration with pressure positivity (learned/SPEC.md, section 11; arXiv:2608.15837,
+// sections 3.4-3.5). The round-1 matrix A (diagonal 1/(gamma-1) + sig_c (h_{i+1} + h_{i-1}), couplings
+// -sig_c h_{i+-1} to p_{Ext(i+-2)}, and the MK terms if any) is A = diag(1/(gamma-1)) + T; the modified system is
+// V_mod(p) + T p = b with V_mod(p) = V(p) = p/(gamma-1) for p >= p_eps and V(p_eps) + M (p - p_eps) below, the slope
+// M = max(M0, (V(p_eps) - b_min)_+ / ((1 - theta) p_eps)) (Corollary 1). Semi-smooth Newton over the floored set F
+// (Brugnano-Casulli), from the incoming Picard iterate p^0 and F^0 = {p^0 < p_eps}: iteration s solves the branch system
+// J_s p^{s+1} = b - c(F^s), J_s = A + diag((M - 1/(gamma-1)) 1[F^s]), c_i = V(p_eps) - M p_eps on F^s (0 elsewhere),
+// by the round-1 GMRES (host fix: warm start p^s, Jacobi preconditioner 1/diag(J_s); upstream: from 0, unpreconditioned),
+// then F^{s+1} = {p^{s+1} < p_eps}. The relative residual is taken against ||b - c(F^s)||, whose floored rows hold
+// ~M p_eps: that makes the floored pressures accurate to ~gtol p_eps (the Theorem 1 bound to the same relative
+// accuracy) and the physical rows accurate to gtol ||b - c|| rather than gtol ||b|| (learned/SPEC.md, section 11). It stops when F^{s+1} = F^s (p^{s+1} solves the modified system to the linear-solve
+// accuracy), or for s >= 1 when max|p^{s+1} - p^s| <= 1e-13 max|p^{s+1}| (a cell at p_eps, where both branches agree,
+// flipping with the linear-solve error), or after pos_newton iterations (counted as non-converged; the last iterate is
+// used). No clip afterwards: min p >= min(p_eps, p_eps + (b_min - V(p_eps)) / M) >= theta p_eps (Theorem 1) up to the
+// linear-solve error. With F^0 empty and no cell below p_eps the single iteration is the round-1 solve bit for bit
+// (D_i = 1/(gamma-1), the same expressions, right-hand side, warm start and preconditioner). p: in/out. Returns M.
+inline double positivity_solve(const Params& P, const Vec& hp, const Vec& hm, const Vec& beta_mk, double sig_c,
+                               const Vec& b, Vec& p, Ctx& cx)
+{
+    const imex1d::Params& H = P.host;
+    const int N = (int)b.size();
+    const double gm1 = GAMMA - 1.0, pe = P.p_eps, Vpe = pe / gm1;   // V(p_eps)
+    double bmin = std::numeric_limits<double>::infinity();
+    for (int i = 0; i < N; ++i) bmin = std::min(bmin, b[i]);
+    const double M = std::max(P.pos_M0, std::max(Vpe - bmin, 0.0) / ((1.0 - P.pos_theta) * pe));
+    const double cF = Vpe - M * pe;                                  // c_i on the floored branch
+    std::vector<char> F(N), Fn(N);
+    for (int i = 0; i < N; ++i) F[i] = p[i] < pe;
+    Vec D(N), rhs(N), minv, pold;                                    // D_i: slope of V_mod on the branch of cell i
+    if (P.jacobi) minv.resize(N);
+    auto Jmul = [&](const Vec& pin, Vec& out) {                      // J_s p, as the round-1 Amul with D_i for 1/gm1
+        Ext pq{pin, N, H.bc};
+        for (int i = 0; i < N; ++i) {
+            out[i] = (D[i] + sig_c * (hp[i] + hm[i])) * pq(i)
+                   - sig_c * hp[i] * pq(i + 2) - sig_c * hm[i] * pq(i - 2);
+            if (!beta_mk.empty()) out[i] -= beta_mk[i] * (pq(i + 1) - pq(i - 1));
+        }
+    };
+    int its = 0;
+    bool conv = false;
+    while (its < P.pos_newton) {
+        for (int i = 0; i < N; ++i) {
+            D[i] = F[i] ? M : 1.0 / gm1;
+            rhs[i] = F[i] ? b[i] - cF : b[i];
+            if (P.jacobi) minv[i] = 1.0 / (D[i] + sig_c * (hp[i] + hm[i]));
+        }
+        pold = p;
+        if (!P.jacobi && !P.warm) {
+            imex1d::gmres(Jmul, rhs, p, H.gmres_tol, H.gmres_maxit, H.gmres_restart);   // upstream solver
+        } else {
+            bool capped = false;
+            const double rr = gmres_pc(Jmul, rhs, p, P.jacobi ? &minv : nullptr, P.warm,
+                                       H.gmres_tol, H.gmres_maxit, H.gmres_restart, capped);
+            cx.st.solves++; if (capped) cx.st.capped++;
+            cx.st.max_relres = std::max(cx.st.max_relres, rr);
+        }
+        ++its;
+        for (int i = 0; i < N; ++i) Fn[i] = p[i] < pe;
+        if (Fn == F) { conv = true; break; }                          // the floored set repeats
+        if (its >= 2) {                                               // s >= 1: the iterate has stopped moving
+            double dmax = 0.0, pmax = 0.0;
+            for (int i = 0; i < N; ++i) {
+                dmax = std::max(dmax, std::fabs(p[i] - pold[i]));
+                pmax = std::max(pmax, std::fabs(p[i]));
+            }
+            if (dmax <= 1e-13 * pmax) { conv = true; break; }
+        }
+        F.swap(Fn);
+    }
+    cx.st.pos_newton += its;
+    cx.st.pos_newton_max = std::max(cx.st.pos_newton_max, (long)its);
+    if (!conv) cx.st.pos_nonconv++;
+    double pmin = std::numeric_limits<double>::infinity();
+    for (int i = 0; i < N; ++i) {
+        if (p[i] < pe) cx.st.pos_floored_solve++;
+        pmin = std::min(pmin, p[i]);
+    }
+    cx.st.pos_min_p = std::min(cx.st.pos_min_p, pmin);
+    cx.st.pos_margin = std::min(cx.st.pos_margin, pmin - std::min(pe, pe + (bmin - Vpe) / M));
+    cx.st.pos_M_max = std::max(cx.st.pos_M_max, M);
+    return M;
+}
+
+// Floor relaxation (learned/SPEC.md, section 11; Params::pos_relax; not in arXiv:2608.15837). After the conservative
+// energy update, every cell i with negative internal energy e_i = E_i - k_i (a debt that the discrete step booked
+// against kinetic energy it created) is relaxed together with its neighbours, the triple c = (i-1, i, i+1) (periodic:
+// mod N; transmissive: cut to the existing cells), toward the triple's mass-weighted mean velocity ub = Q / m
+// (m = sum rho, Q = sum q), by the fraction beta of the way that releases exactly the debt: the triple's kinetic energy
+// relative to ub is Krel = sum k - 0.5 eps Q^2 / m, relaxing by beta releases Krel beta (2 - beta), so beta =
+// 1 - sqrt(1 - need / Krel) with need = -e_i, or beta = 1 if need >= Krel. q_j' = q_j + beta (rho_j ub - q_j) for all but
+// the last cell of c, the last one Q - (the others), k' = 0.5 eps q'^2 inv_rho; the released energy R = sum (k - k') goes
+// to the debt cell (E_i' = E_i + (k_i' - k_i) + R), the neighbours keep their internal energy (E_j' = E_j + (k_j' - k_j)).
+// Mass is untouched and the triple keeps its momentum and energy; no more energy is released than the debt (so no cell
+// is heated beyond e = 0 by it), and the mean velocity is dominated by the heavier cells, so the spurious velocity of a
+// light cell is taken out rather than handed to a light neighbour. Centres i = pass (mod 3), passes 0, 1, 2; with
+// periodic boundaries and N mod 3 != 0 the centres whose triples wrap onto those of the first ones get passes of their
+// own (N mod 3 = 1: centre N-1 in pass 3; N mod 3 = 2: centres N-2 and N-1 in passes 3 and 4), so that the triples of a
+// pass share no cell; periodic N < 3 and transmissive N = 1: nothing. Each pass uses the values the previous one left.
+// A centre is relaxed iff e_i < 0 and Krel > 0. rho: the new density (>= RHO_MIN), inv_rho = 1/rho; q, E, k (k_i =
+// 0.5 eps q_i^2 inv_rho_i) are updated in place.
+inline void relax_floored(const Vec& rho, const Vec& inv_rho, Vec& q, Vec& E, Vec& k, const Params& P, Ctx& cx)
+{
+    const imex1d::Params& H = P.host;
+    const int N = (int)rho.size();
+    const bool per = (H.bc == BC::periodic);
+    if (per ? N < 3 : N < 2) return;
+    auto pass_of = [&](int i) {
+        if (per && N % 3 == 1 && i == N - 1) return 3;
+        if (per && N % 3 == 2 && i == N - 2) return 3;
+        if (per && N % 3 == 2 && i == N - 1) return 4;
+        return i % 3;
+    };
+    for (int pass = 0; pass < 5; ++pass) {
+        for (int i = 0; i < N; ++i) {
+            if (pass_of(i) != pass) continue;
+            const double ei = E[i] - k[i];
+            if (!(ei < 0.0)) continue;
+            int c[3];
+            int nc = 0;
+            if (per) { c[0] = (i - 1 + N) % N; c[1] = i; c[2] = (i + 1) % N; nc = 3; }
+            else { if (i > 0) c[nc++] = i - 1; c[nc++] = i; if (i < N - 1) c[nc++] = i + 1; }
+            double m = 0.0, Q = 0.0, K = 0.0;
+            for (int j = 0; j < nc; ++j) { m += rho[c[j]]; Q += q[c[j]]; K += k[c[j]]; }
+            const double Krel = K - 0.5 * H.eps * Q * Q / m;
+            if (!(Krel > 0.0)) continue;
+            const double need = -ei;
+            const double beta = (need >= Krel) ? 1.0 : 1.0 - std::sqrt(1.0 - need / Krel);
+            const double ub = Q / m;
+            double qn[3], kn[3], Qp = 0.0;
+            for (int j = 0; j < nc; ++j) {
+                if (j < nc - 1) { qn[j] = q[c[j]] + beta * (rho[c[j]] * ub - q[c[j]]); Qp += qn[j]; }
+                else qn[j] = Q - Qp;
+                kn[j] = 0.5 * H.eps * qn[j] * qn[j] * inv_rho[c[j]];
+            }
+            double Rel = 0.0;
+            for (int j = 0; j < nc; ++j) Rel += k[c[j]] - kn[j];
+            for (int j = 0; j < nc; ++j) {
+                const int cj = c[j];
+                E[cj] = (cj == i) ? E[cj] + (kn[j] - k[cj]) + Rel : E[cj] + (kn[j] - k[cj]);
+                q[cj] = qn[j];
+                k[cj] = kn[j];
+            }
+            cx.st.pos_relax_cells++;
+            cx.st.pos_relax_energy += Rel * H.dx;
+        }
+    }
+}
+
 // One first-order IMEX step: explicit LDO advective flux + implicit pressure subsystem (upstream algorithm).
 inline void step(State& S, const Params& P, double dt, Ctx& cx)
 {
@@ -534,7 +744,7 @@ inline void step(State& S, const Params& P, double dt, Ctx& cx)
     if (P.dose == Dose::ev) {
         eta_now.resize(N);
         for (int i = 0; i < N; ++i)
-            eta_now[i] = entropy(S.rho[i], imex1d::pres(S.rho[i], S.q[i], S.E[i], H.eps));
+            eta_now[i] = entropy(S.rho[i], cell_pressure(S, i, P));
     }
 
     Vec Fr, Fm, FE;
@@ -551,6 +761,7 @@ inline void step(State& S, const Params& P, double dt, Ctx& cx)
     for (int i = 0; i < N; ++i) p[i] = std::max(S.p[i], P_MIN);
     Ext fqe{fq, N, H.bc};
     Vec h_last(N);
+    double M_K = 0.0;   // positivity: steep slope of the last Picard solve
 
     for (int it = 0; it < H.picard; ++it) {
         for (int i = 0; i < N; ++i)
@@ -577,21 +788,26 @@ inline void step(State& S, const Params& P, double dt, Ctx& cx)
                 if (!beta_mk.empty()) out[i] -= beta_mk[i] * (pe(i + 1) - pe(i - 1));
             }
         };
-        if (!P.jacobi && !P.warm) {
-            imex1d::gmres(Amul, b, p, H.gmres_tol, H.gmres_maxit, H.gmres_restart);   // upstream path
+        if (P.positivity) {
+            // modified system V_mod(p) + T p = b by semi-smooth Newton; no clip afterwards (learned/SPEC.md, section 11)
+            M_K = positivity_solve(P, hp, hm, beta_mk, sig_c, b, p, cx);
         } else {
-            Vec minv;
-            if (P.jacobi) {   // diagonal of the operator (the MK terms have zero diagonal)
-                minv.resize(N);
-                for (int i = 0; i < N; ++i) minv[i] = 1.0 / (1.0 / gm1 + sig_c * (hp[i] + hm[i]));
+            if (!P.jacobi && !P.warm) {
+                imex1d::gmres(Amul, b, p, H.gmres_tol, H.gmres_maxit, H.gmres_restart);   // upstream path
+            } else {
+                Vec minv;
+                if (P.jacobi) {   // diagonal of the operator (the MK terms have zero diagonal)
+                    minv.resize(N);
+                    for (int i = 0; i < N; ++i) minv[i] = 1.0 / (1.0 / gm1 + sig_c * (hp[i] + hm[i]));
+                }
+                bool capped = false;
+                const double rr = gmres_pc(Amul, b, p, P.jacobi ? &minv : nullptr, P.warm,
+                                           H.gmres_tol, H.gmres_maxit, H.gmres_restart, capped);
+                cx.st.solves++; if (capped) cx.st.capped++;
+                cx.st.max_relres = std::max(cx.st.max_relres, rr);
             }
-            bool capped = false;
-            const double rr = gmres_pc(Amul, b, p, P.jacobi ? &minv : nullptr, P.warm,
-                                       H.gmres_tol, H.gmres_maxit, H.gmres_restart, capped);
-            cx.st.solves++; if (capped) cx.st.capped++;
-            cx.st.max_relres = std::max(cx.st.max_relres, rr);
+            for (int i = 0; i < N; ++i) p[i] = std::max(p[i], P_MIN);
         }
-        for (int i = 0; i < N; ++i) p[i] = std::max(p[i], P_MIN);
         Ext pe{p, N, H.bc};
         for (int i = 0; i < N; ++i)
             q_pic[i] = fq[i] - hdtdx / H.eps * (pe(i + 1) - pe(i - 1));
@@ -605,7 +821,7 @@ inline void step(State& S, const Params& P, double dt, Ctx& cx)
             S.E[i] = std::max(p[i] / gm1 + k_pic, k_pic + P_MIN / gm1);
             S.p[i] = std::max(gm1 * (S.E[i] - k_pic), P_MIN);
         }
-    } else {
+    } else if (!P.positivity) {
         // conservative energy update with the final momentum and the enthalpy of the last linear solve:
         // E^{n+1} = E* - dt/(2dx) [(h q)_{i+1} - (h q)_{i-1}]  (telescopes), then p from the EOS.
         Ext hl{h_last, N, H.bc}, qn{q_pic, N, H.bc};
@@ -619,6 +835,33 @@ inline void step(State& S, const Params& P, double dt, Ctx& cx)
             S.E[i] = En;
             S.p[i] = pn;
         }
+    } else {
+        // the same conservative energy update; with pos_relax the floor relaxation (relax_floored, conservative) of the
+        // cells with negative internal energy; the final pressure is V_mod^{-1}(E - k): pn = (gamma-1) (E - k) where
+        // pn >= p_eps (round 1 bit for bit), else the floored branch p = p_eps + (e - V(p_eps)) / M_f, e = E - k,
+        // M_f = max(M_K, (V(p_eps) - e_min)_+ / ((1 - theta) p_eps)), so that p >= theta p_eps in every cell
+        // (learned/SPEC.md, section 11). No clip: Stats::clip_p stays 0.
+        Ext hl{h_last, N, H.bc}, qn{q_pic, N, H.bc};
+        Vec En(N), kn(N);
+        for (int i = 0; i < N; ++i) {
+            kn[i] = 0.5 * H.eps * q_pic[i] * q_pic[i] * inv_rho[i];
+            En[i] = fE[i] - hdtdx * (hl(i + 1) * qn(i + 1) - hl(i - 1) * qn(i - 1));
+        }
+        if (P.pos_relax) relax_floored(rho_new, inv_rho, q_pic, En, kn, P, cx);
+        double emin = std::numeric_limits<double>::infinity();
+        for (int i = 0; i < N; ++i) emin = std::min(emin, En[i] - kn[i]);
+        const double pe = P.p_eps, Vpe = pe / gm1;
+        const double Mf = std::max(M_K, std::max(Vpe - emin, 0.0) / ((1.0 - P.pos_theta) * pe));
+        for (int i = 0; i < N; ++i) {
+            double pn = gm1 * (En[i] - kn[i]);
+            if (!(pn >= pe)) { pn = pe + ((En[i] - kn[i]) - Vpe) / Mf; cx.st.pos_floored_final++; }
+            cx.st.pos_min_p = std::min(cx.st.pos_min_p, pn);
+            S.rho[i] = rho_new[i];
+            S.q[i] = q_pic[i];
+            S.E[i] = En[i];
+            S.p[i] = pn;
+        }
+        cx.st.pos_M_max = std::max(cx.st.pos_M_max, Mf);
     }
 
     if (P.dose == Dose::ev) { cx.eta_prev = eta_now; cx.dt_prev = dt; cx.have_prev = true; }
@@ -640,7 +883,8 @@ inline double guard_dt(const Domain& D, const Vec& uabs, const Vec& Mc, BC bc, d
 
 // Time loop with the upstream time-step rule (acoustic CFL for the first `startup` steps, convective after), limited by
 // the Mach guard where it is on (guard_on(P)): dt = min(cfl dx / spd, T - t, guard_dt). Where the guard does not bind,
-// dt is the upstream value bit for bit.
+// dt is the upstream value bit for bit. The sound speed of a cell uses cell_pressure (with positivity, the stored
+// surrogate pressure of a floored cell, which is therefore supersonic for the guard).
 inline int run(State& S, const Params& P, double T, Ctx& cx)
 {
     check_config(P);
@@ -657,7 +901,7 @@ inline int run(State& S, const Params& P, double T, Ctx& cx)
         for (int i = 0; i < N; ++i) {
             const double rr = std::max(S.rho[i], RHO_MIN);
             const double uu = std::fabs(S.q[i] / rr);
-            const double cc = std::sqrt(GAMMA * imex1d::pres(S.rho[i], S.q[i], S.E[i], H.eps) / (H.eps * rr));
+            const double cc = std::sqrt(GAMMA * cell_pressure(S, i, P) / (H.eps * rr));
             spd = std::max(spd, (H.acoustic_dt || cx.steps < P.startup) ? uu + cc : uu);
             uabs[i] = uu; Mc[i] = uu / cc;
         }

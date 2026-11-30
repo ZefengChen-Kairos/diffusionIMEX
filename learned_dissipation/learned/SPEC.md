@@ -302,6 +302,10 @@ built into the implicit pressure solve by a steep-slope modification of the inte
 system is solved by a semi-smooth Newton iteration. Nothing is clipped afterwards, and mass, momentum and energy stay
 exactly conservative.
 
+Round 2 adds one conservative step that is not in the paper: the floor relaxation (`prelax=1`, below). The paper's
+method bounds the pressure but not the internal energy. Stress tests found near-vacuum runs that blow up and a LeBlanc
+tube that loses accuracy; the relaxation removes both.
+
 ### Configuration
 
 | C++ (`ldo1d::Params`) | twin (`Opts`) | `main_ldo1d` key | default | meaning |
@@ -311,11 +315,25 @@ exactly conservative.
 | `pos_theta` | `pos_theta` | `ptheta=` | 0.9 | target floor theta p_eps (Corollary 1) |
 | `pos_M0` | `pos_M0` | `pm0=` | 1e6 / (gamma - 1) | baseline steep slope M0 |
 | `pos_newton` | `pos_newton` | `pnewton=` | 50 | max Newton iterations per solve |
+| `pos_relax` | `pos_relax` | `prelax=0\|1` | 0 | floor relaxation (needs `pos=1`) |
 
-Refused (`check_config`, `Opts.validate`): `pos=1` with `ce=0` (the upstream reassembly is not conservative),
-`p_eps <= 0`, `theta` outside (0, 1), `M0 <= 1/(gamma - 1)`, `pnewton < 1`. The round-2 host is
-`ce=1 jacobi=1 warm=1 picard=3 pos=1`: `RS.FIX2`, twin `HOST_FIX2`. `RS.FIX` and `HOST_FIX` stay the round-1 host,
-so that stored results remain reproducible.
+Refused by `check_config` and `Opts.validate`, whether or not `pos=1`:
+- `pos=1` with `ce=0`: the upstream reassembly is not conservative;
+- `pos=1` with `closure=mk`: the MK terms make the off-diagonal entries of `T` sign-indefinite, so Theorem 1 does not
+  hold (measured: min p = 0.984 theta p_eps with converged solves); the twin has no MK closure;
+- `prelax=1` without `pos=1`;
+- `p_eps` not finite or `<= 0`;
+- `theta` outside (0, 1);
+- `M0` not finite or `<= 1/(gamma - 1)`;
+- `pnewton` not an integer `>= 1`; NaN is refused everywhere.
+
+`main_ldo1d` exits with status 2 on an unknown key, and on a test key (`rL uL pL rR uR pR x0 bc`, or `k amp var M u0`)
+given to another test.
+
+Hosts:
+- **round-2 host:** `ce=1 jacobi=1 warm=1 picard=3 pos=1 prelax=1`, i.e. `RS.FIX2` and twin `HOST_FIX2`;
+- **paper's method alone:** `pos=1 prelax=0`;
+- **round-1 host:** `RS.FIX` and `HOST_FIX`, unchanged, so that stored results remain reproducible.
 
 ### Modified internal-energy relation
 
@@ -336,13 +354,29 @@ So `A = diag(1/(gamma-1)) + T`. `T` has zero row sums and non-positive off-diago
 transmissive indices, where coinciding indices add up. The modified system is `V_mod(p) + T p = b`:
 
 1. **Slope (Corollary 1).** `M = max(M0, (V(p_eps) - b_min)_+ / ((1 - theta) p_eps))`, with `b_min = min_i b_i`.
-2. **Start.** The start is the Picard iterate entering the solve, `p^0` (the stored pressure for the first
-   iteration). The starting floored set is `F^0 = {i : p^0_i < p_eps}`.
+2. **Start.** The start is the Picard iterate entering the solve, `p^0`. For the first iteration this is
+   `max(S.p, P_MIN)`, the round-1 start. The starting floored set is `F^0 = {i : p^0_i < p_eps}`.
 3. **Newton iteration**, `s = 0, 1, ...`. Solve the branch system
    `J_s p^{s+1} = b - c(F^s)`, with `J_s = A + diag((M - 1/(gamma-1)) 1[i in F^s])` and
    `c(F^s)_i = V(p_eps) - M p_eps` for `i in F^s`, 0 otherwise.
-   - C++: GMRES with the warm start `p^s` and the Jacobi preconditioner `1 / diag(J_s)`, to `gtol`.
-   - Twin: `p^s + J_s^{-1} (b - c - J_s p^s)`, direct solve.
+   - **C++.** GMRES with the warm start `p^s` and the Jacobi preconditioner `1 / diag(J_s)`, to `gtol` relative to
+     `||b - c(F^s)||`. The floored rows hold entries of about `M p_eps` and dominate that norm, which has two effects:
+     - the floored pressures are accurate to about `gtol p_eps`, so the Theorem 1 bound holds to the same relative
+       accuracy;
+     - the physical rows are solved to `gtol ||b - c||` rather than `gtol ||b||`, that is `||b - c|| / ||b||` times
+       less accurately: 86 on LeBlanc, 4e4 with `p_eps = 1e-5`. With the default `p_eps` there is no measurable effect
+       on the step: per-step errors 7.1e-11 against 7.8e-11.
+
+     Scaling the floored rows by `1/M` would reverse the trade-off. It was tried: floored pressures then lose about
+     `gtol ||b|| / p_eps` relative accuracy (Theorem 1 margin -2.7e-7 `p_eps` at `gtol = 1e-14`), so it is not used.
+     A run with a large `p_eps` should use a tighter `gtol`.
+   - **Twin.** `p^s + J_s^{-1} (b - c - J_s p^s)`, direct solve. The returned pressure is a separate final solve:
+     - `p^0 + J_F^{-1} (b - c(F) - J_F p^0)`, with `F` the floored set of the last Newton iteration;
+     - then one Jacobi refinement step `r_i / (J_F)_ii` on the rows of `F`, with `r = b - c(F) - J_F p`, under
+       `stop_gradient`.
+
+     The defect form loses about `eps |p^0_i|` absolutely, and a floored row multiplies that by `M`. Measured on the
+     periodic rp: a margin of -1.3e-10 `p_eps` before the refinement, -2.6e-16 after.
 
    Then set `F^{s+1} = {i : p^{s+1}_i < p_eps}`. Stop when `F^{s+1} = F^s`: `p^{s+1}` then solves the modified
    system to the linear-solve accuracy (semi-smooth Newton for a piecewise-linear system; it terminates in finitely
@@ -354,7 +388,9 @@ transmissive indices, where coinciding indices add up. The modified system is `V
 4. **No clip.** The round-1 `p = max(p, P_MIN)` after the solve is skipped. The solution satisfies
    `min_i p_i >= min(p_eps, p_eps + (b_min - V(p_eps)) / M) >= theta p_eps` (Theorem 1 and Corollary 1). The proof
    uses only zero row sums and non-positive off-diagonal entries of `T`, so it also holds with the transmissive
-   boundary rows. This is up to the linear-solve error, which a floored row divides by `M`.
+   boundary rows. This is up to the linear-solve error. At the default `gtol = 1e-10` that error reaches a few `1e-8`
+   `p_eps` (stress tests: -2.7e-8 `p_eps`). The bound `pos_margin >= -1e-12 p_eps` of the tests is therefore checked
+   with `gtol <= 1e-14`.
 5. **Rest of the iteration, unchanged.** The momentum update `q = fq - hdtdx/eps (p_{i+1} - p_{i-1})`, then
    `h = max(gamma p / ((gamma-1) rho_new), 0)` for the next iteration.
 
@@ -363,7 +399,8 @@ transmissive indices, where coinciding indices add up. The modified system is `V
 
 ### Final pressure (conservative energy update, `ce=1`)
 
-`E^{n+1} = fE - hdtdx (h_last q)_{i+1} + hdtdx (h_last q)_{i-1}` is unchanged and is never modified afterwards.
+`E^{n+1} = fE - hdtdx (h_last q)_{i+1} + hdtdx (h_last q)_{i-1}` is unchanged. Nothing clips it afterwards; only the
+conservative floor relaxation (`prelax=1`, below) changes it.
 With `k_new = 0.5 eps q^2 inv_rho` and `pn = (gamma-1) (E^{n+1} - k_new)`, as in round 1:
 - if `pn >= p_eps`: `p^{n+1} = pn` (round 1 bit for bit);
 - otherwise: `p^{n+1} = p_eps + (e - V(p_eps)) / M_f` (the floored branch of `V_mod^{-1}`), where:
@@ -383,6 +420,113 @@ the stored internal energy `E - k` can be small or negative while the stored pre
 (section 4.1). Keeping that structure leaves every non-floored run bit-identical. The paper's two-stage arrangement
 would be a different time integrator that needs its own stability domain.
 
+### Floor relaxation (`prelax=1`; not in the paper)
+
+**Why it is needed.** The modified relation bounds the pressure, not the internal energy `e = E - k`, which is
+unbounded below on a floored cell. Kinetic energy that the discrete step creates without paying for it becomes an
+internal-energy debt, and conservation charges that debt to the neighbours.
+
+Stress tests used test `rp` with transmissive and periodic boundaries, N = 200 to 1600, cfl 0.1 to 1, and the doses
+host, lw and lw with `s2 = 0.75`. With `pos=1 prelax=0` they found two failures:
+- **Near vacuum.** Double rarefactions with `u = +-3..5` and periodic collisions and expansions with `u = +-2..10`, at
+  cfl 0.1 with the LW doses.
+  - 43 of 885 runs end in NaN or run away (3 with `pos=0`). The round-1 network r1 goes from 0 to 13 NaN in 54 runs.
+  - The debt grows without bound: `e` reaches -1.9e6 at constant total energy before the NaN.
+- **LeBlanc tube** (`rL=1 pL=0.04 rR=1e-3 pR=4e-11 x0=0.25 T=0.9`).
+  - The first step accelerates the first light cell to `u ~ 76`; the exact solution never exceeds 0.57.
+  - Round 1 clips there, which creates the energy; it then drives a precursor ahead of the shock.
+  - `pos=1` instead charges the energy to the heavy gas, about 28 % of its internal energy, which weakens the
+    rarefaction.
+  - L1(rho) with the host dose at cfl 0.9: 4.2e-2, against 7.1e-3 for round 1.
+
+**Algorithm.** It runs after the conservative energy update and before the final pressure:
+- **State.** `rho = rho_new`, `q = q^{n+1}`, `E = E^{n+1}`, `k_i = 0.5 eps q_i^2 inv_rho_i` and `e_i = E_i - k_i`.
+- **Triples.** A centre `i` relaxes the triple `c = (i-1, i, i+1)`:
+  - periodic: mod N;
+  - transmissive: cut to the existing cells, `(0, 1)` for `i = 0` and `(N-2, N-1)` for `i = N-1`.
+- **Order.** Pass `p` takes the centres with `i = p (mod 3)`, for passes 0, 1 and 2.
+  - With periodic boundaries and `N mod 3 != 0`, the centres whose triples wrap onto those of the first centres get
+    passes of their own: for `N mod 3 = 1` centre `N-1` is pass 3; for `N mod 3 = 2` centres `N-2` and `N-1` are
+    passes 3 and 4.
+  - Periodic `N < 3` and transmissive `N = 1`: nothing.
+  - The triples of one pass share no cell, so a pass does not depend on order; each pass uses the values the
+    previous pass left.
+- **Which centres.** A centre is relaxed when `e_i < 0` (current value) and `Krel > 0`, where `m = sum rho`,
+  `Q = sum q`, `K = sum k` over `c` (summed in the order of `c`), and `Krel = K - 0.5 eps Q^2 / m`. `Krel` is the
+  triple's kinetic energy relative to its mass-weighted mean velocity `ub = Q / m`.
+- **How far.** Relaxing all velocities of the triple by the fraction `beta` toward `ub` releases `Krel beta (2 - beta)`.
+  With `need = -e_i`, `beta = 1` if `need >= Krel`, else `beta = 1 - sqrt(1 - need / Krel)`, which releases exactly
+  the debt.
+- **Momentum.** `q_j' = q_j + beta (rho_j ub - q_j)` for every cell of `c` but the last; the last gets `Q` minus the
+  others (accumulated in the order of `c`). Then `k_j' = 0.5 eps q_j'^2 inv_rho_j`.
+- **Energy.** The released energy `R = sum (k_j - k_j')` (in the order of `c`) goes to the centre:
+  `E_i' = E_i + (k_i' - k_i) + R`. The neighbours keep their internal energy: `E_j' = E_j + (k_j' - k_j)`.
+
+The final pressure above then uses the relaxed `E` and `k`, including `e_min` and `M_f`.
+
+**Properties.**
+- **Conservation.** Mass is untouched. Each relaxed triple keeps its momentum exactly (`Q` minus the others) and its
+  energy to round-off, so the step stays exactly conservative.
+- **No heating beyond the debt.** The released energy is the debt, or the triple's whole relative kinetic energy if
+  that is smaller. So the centre ends at `e_i = 0` (or still below), and no cell is heated by the relaxation.
+- **Velocity.** Every velocity moves toward the triple's mass-weighted mean, which the heavier cells dominate. So the
+  spurious velocity of a light cell is taken out rather than handed to a light neighbour. It is a partially inelastic
+  collision of the three cells: a local, momentum-conserving dissipation, as small as the debt allows.
+- **Energy of the neighbours.** A neighbour keeps its internal energy to round-off. Its kinetic energy can rise or
+  fall, and its total energy follows.
+- **Where it acts.** Only on cells with `e < 0`, which would otherwise be floored. A run in which no internal energy
+  goes negative is the `prelax=0` run bit for bit: in the C++, and in every forward value of the twin (state, steps,
+  Stats, rollout loss). The twin's reverse-mode gradients agree only to round-off (at most 4e-14 relative), because
+  XLA compiles the backward pass differently.
+- **Round-off sensitivity.** The triggers `e < 0` and `Krel > 0` are discontinuous at round-off level, like the FCT
+  factor (section 9). Under jit, XLA may contract `E - k` into an FMA, so a decision can differ from the C++ where
+  `|e| ~ ulp(k)`. Op by op the twin is `relax_floored` bit for bit (unit test: 240 random states, N = 1 to 202, both
+  boundaries); under jit the values differ by at most 1 ulp. The golden test's op-by-op fallback covers decision flips.
+- **Counters.** The relaxation can lift a cell above `V(p_eps)` before the final pressure. Such a cell is not counted
+  in `pos_floored_final`, and if no solve floored either, the run shows no floored cell at all while it differs from
+  `pos=0`. So a bit-identity test against `pos=0` must also require `pos_relax_cells = 0`.
+- **Pressure bound.** Theorem 1 and Corollary 1 concern the solve and are unaffected; the final pressure stays
+  `>= theta p_eps`.
+
+**Why triples and the debt limit.** A first version relaxed each face that had a cell with `e < 0`, pairwise, all the
+way to the pair's common velocity, and gave all the released energy to the cells with `e < 0`. A stress test on 3,294
+runs found two problems with it:
+- **Silent failures.** The pair could hand a light debt cell's spurious velocity to a light neighbour with `e >= 0`,
+  which was never relaxed again. Full relaxation also released far more than the debt and overheated light cells,
+  which then drove the next spurious acceleration. There were three silent failures (finite but wrong), for example
+  periodic `u = +-10`, N = 400, cfl 0.9, lw: peak |u| 7.9e8, final debt -150 against a total energy of 50. Round 1 and
+  `prelax=0` handled these three cases cleanly.
+- **Cold expansions.** In a cold 123 problem (`rho = 1`, `p = 1e-6`, `u = -+0.5`) a round-off debt of -2e-8 fully
+  relaxed the diverging centre pair, releasing 6.5e-3 per cell and heating the centre 2600-fold: L1(p) up to 1491
+  times round 1.
+
+The triple, debt-limited rule removes both. On the stress grid (11 problems, N = 200, 400, 800, cfl 0.1 to 0.9, doses
+host, lw and lw `s2 = 0.75`; 495 runs per host):
+
+| host | hard failures | runaways (peak |u| > 10 x exact) | runaways in cells with `rho >= 1e-3 rho0_min` | worst peak / exact |
+|---|---|---|---|---|
+| round 1 (`pos=0`) | 1 | 88 | 50 | 1e6 |
+| paper's method alone (`prelax=0`) | 29 | 99 | 52 | 4e6 |
+| pairwise full relaxation | 0 | 28 | 2 | 7.9e7 |
+| triple, debt-limited (this rule) | 0 | 17 | 0 | 32.5 |
+
+The geometric-mean L1 ratios against round 1 are the same for the triple and pairwise rules:
+- **Density and pressure.** LeBlanc 0.51 (rho) and 0.43 (p), rptwoshocks 0.76 and 0.81, double rarefactions 0.96 to
+  1.03, blast 1.00.
+- **Velocity.** L1(u) of the double rarefactions is 1.09 to 1.14 with the triple rule, against 0.90 to 0.98 with the
+  pairwise rule. It includes the vacuum cells.
+
+On the cases that broke the pairwise rule the triple rule gives:
+- **Periodic u = +-10, N = 400, cfl 0.9, lw.** Peak |u| 58 and debt -0.01, against 7.9e8 and -2.6e6.
+- **Six-jump periodic collisions, u = +-5.** Peak |u| 16 and 55, energy conserved to 3e-15.
+- **The cold 123 problem.** L1(p) 9.6e-8, the same as round 1 (7.9e-8) and `prelax=0` (9.5e-8).
+
+**Also measured** with the triple rule:
+- **Formerly failing near-vacuum cases.** Every near-vacuum configuration that failed with `prelax=0` completes.
+  Periodic energy is conserved to 1e-14; round 1 changes it by +3 % to +14 %, and by +1e8 in one run.
+- **LeBlanc.** L1(rho) is 4.3e-3 with the host dose at cfl 0.9 and 3.0e-3 with lw. For comparison: `prelax=0` gives
+  4.2e-2 and 5.4e-2, round 1 gives 7.1e-3 and 1.2e-2. Round 1's precursor is gone.
+
 ### Pressure of a stored state
 
 C++ `ldo1d::cell_pressure`, twin `pres_state`. With `pos=1`:
@@ -400,38 +544,72 @@ So a floored cell is supersonic for the guard (`c ~ sqrt(gamma p_eps / (eps rho)
 ### Diagnostics
 
 `Stats` and twin `info`, printed by `main_ldo1d` on a `positivity:` line (the header has no free slot):
-- `pos_floored_solve`: cells in the converged floored set, summed over solves;
+- `pos_floored_solve`: cells with `p < p_eps` after each solve, summed over solves;
 - `pos_floored_final`: cells on the floored branch of the final pressure, summed over steps;
 - `pos_newton`: Newton iterations, summed;
 - `pos_newton_max`: the largest per solve;
 - `pos_nonconv`: solves that hit `pos_newton`;
 - `pos_min_p`: smallest pressure of any solve or final pressure;
 - `pos_margin`: the smallest Theorem 1 margin, `min_i p_i - min(p_eps, p_eps + (b_min - V(p_eps)) / M)` over solves;
-- `pos_M_max`: the largest M used.
+- `pos_M_max`: the largest slope used, `M` of the solves and `M_f` of the final pressures;
+- `pos_relax_cells`: relaxed centres (cells with `e < 0` whose triple was relaxed), summed over steps;
+- `pos_relax_energy`: kinetic energy converted into internal energy by the relaxation, `sum R dx` over steps.
 
 ### Twin gradient
 
-The converged floored set and `M` are held fixed: `stop_gradient` on the branch search, run in a
-`lax.while_loop`, and on `M`. The pressure is then the solution of that branch's linear system, differentiated
-through the linear solve. Its derivative is the exact implicit derivative wherever the floored set is locally
-constant. A floored cell's pressure depends on the data only at O(1/M).
+What is held fixed:
+- the floored set: `stop_gradient` on the branch search, which runs in a `lax.while_loop`;
+- the slopes `M` and `M_f`;
+- the refinement step;
+- the set of relaxed centres (the masks).
+
+The pressure is the solution of that branch's linear system, differentiated through the linear solve. It is the
+implicit derivative at fixed `M`, exact where `M = M0`; where Corollary 1 sets `M`, the `dM` term is dropped, which
+changes the jvp by at most about 2e-7 relative. A floored cell's pressure depends on the data only at O(1/M). The
+relaxation is differentiated as written, on its fixed set of centres; its `beta` (a square root) is guarded where it
+is not used, so no NaN enters a gradient.
 
 ### Tests
 
-**Golden test** (`learned/golden_test.py`). Every check runs with `pos=1` on:
+**Golden test** (`learned/golden_test.py`, part 7).
+
+Setup:
+- N = 200 and each test's default T;
+- the C++ runs with `gtol=1e-14 grestart=N+8 gmaxit=100000`;
+- doses lw and net (`netio.init_random(seed=1)`) on each case, plus lw with `s2 = 0.75` on rptwoshocks at cfl 0.25;
+- every case runs with the round-2 host `RS.FIX2` / `HOST_FIX2` (`prelax=1`), and the lw cases also with `prelax=0`.
+
+Cases:
 - rptwoshocks at cfl 0.25 and 0.1 (thousands of p-floor clips in round 1);
 - dblrare;
 - test `rp` with `uL = -3, uR = 3` (rho = 1, p = 0.4, near-vacuum);
-- test `rp bc=periodic` with `uL = 2, uR = -2, p = 0.1` (a collision and an expansion in one periodic box).
+- test `rp bc=periodic` with `uL = 2, uR = -2, p = 0.1` (a collision and an expansion in one periodic box);
+- test `rp` with `uL = -3, uR = 3`, p = 0.4, at cfl 0.1 with lw and `s2 = 0.75`, which ends in NaN with `prelax=0`;
+- the LeBlanc tube at cfl 0.9 with the host dose, N = 400 (C++ only).
 
 What it checks:
-- teacher-forced steps against the C++, including floored cells;
+- teacher-forced steps against the C++, with the section 10 tolerances, and in addition on cells with C++ next-state
+  `p < p_eps`: `|p_twin - p_C++| <= 1e-10 p_eps`, identical floored sets, and per-step Newton, floored and relaxed
+  counts summing to the C++ totals;
 - 0 p-floor clips;
 - `pos_min_p >= theta p_eps (1 - 1e-12)`;
 - `pos_margin >= -1e-12 p_eps`;
 - `pos_nonconv = 0`;
-- on periodic runs, mass, momentum and energy conserved to 1e-13 relative;
-- every non-floored suite run identical with `pos=0` and `pos=1`.
+- on periodic runs, mass and energy conserved to 1e-13 relative, and momentum to 1e-13 relative to `sum |q| dx`;
+- every golden case that floors and relaxes nothing (`pos_floored_solve = pos_floored_final = pos_relax_cells = 0`)
+  is identical with `pos=0` and `pos=1`, in both implementations (C++ output file; twin state, step count and Stats);
+- the rp cfl 0.1 case completes with max|u| <= 2 max|u_0| over the whole run (the final state alone would not catch a
+  transient: round 1 reaches 66 at t = 0.014 but ends at 2.0);
+- LeBlanc with `prelax=1` has `L1(rho) <= 6e-3` against the exact solution.
+
+**Gradient check with floored cells.** Part 5 adds a `HOST_FIX2` case on an asymmetric flooring problem:
+- `rp rL=1 uL=-2.8 pL=0.4 rR=0.8 uR=3.1 pR=0.3`, N = 50, full T, dose net `init_lw`;
+- loss with rho, p and q;
+- it asserts `pos_floored_solve > 0` and applies the section 10 targets (1e-5 against finite differences, and
+  `grad . v = jvp` to 1e-10).
+
+Mirror-symmetric flooring problems are unsuitable: their finite differences are dominated by round-off FCT jumps at
+the symmetry plane, with and without positivity.
 
 **New test `rp`** (`main_ldo1d`, twin). A Riemann problem on [0, 1] with keys:
 - `rL uL pL rR uR pR` (default: Sod);

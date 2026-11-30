@@ -25,6 +25,29 @@
 //                       largest face Mach number and the number of faces outside the domain.
 //       Refused (exit status 2): ce=1 with picard != 3, picard < 1, dose=net or s2 != 0 with closure=mk, mguard=1 on a
 //       configuration without a validated domain, cfl outside (0, 1].
+// pressure positivity, round 2 (method ldo; learned/SPEC.md, section 11; the round-2 host is ce=1 jacobi=1 warm=1
+// picard=3 pos=1 prelax=1):
+//       pos=0|1         pressure floor built into the pressure solve (steep-slope modified internal-energy relation,
+//                       semi-smooth Newton) and the final pressure V_mod^{-1}(E - k); no clip, E never modified. Default 0
+//                       (round 1); where no cell is floored the results are the round-1 ones bit for bit.
+//       peps=<p_eps>    pressure floor (default 1e-7)        ptheta=<theta>   target floor theta p_eps (default 0.9)
+//       pm0=<M0>        baseline steep slope (default 1e6/(gamma-1))      pnewton=<n>   max Newton iterations (default 50)
+//       prelax=0|1      floor relaxation (needs pos=1; not in the paper): after the conservative energy update every cell
+//                       with negative internal energy E - k is relaxed with its two neighbours toward their mass-weighted
+//                       mean velocity, releasing exactly its debt as internal energy (conservative). Default 0; the
+//                       round-2 host is ce=1 jacobi=1 warm=1 picard=3 pos=1 prelax=1.
+//       Refused (exit status 2): pos=1 with ce=0 or closure=mk, prelax=1 without pos=1, peps not finite or <= 0,
+//       ptheta outside (0, 1), pm0 not finite or <= 1/(gamma-1), pnewton not an integer >= 1, a malformed number.
+//       With pos=1 the run prints the line
+//         positivity: p_eps=.. theta=.. M0=.. pnewton=.. pos_floored_solve=.. pos_floored_final=.. pos_newton=..
+//                     pos_newton_max=.. pos_nonconv=.. pos_min_p=.. pos_margin=.. pos_M_max=.. pos_relax=..
+//                     pos_relax_cells=.. pos_relax_energy=..
+//       (one line, key=value, doubles in %.17g; the Stats fields of section 11: cells below p_eps after the solves and
+//       floored cells of the final pressures, Newton iterations summed and per-solve maximum, non-converged solves,
+//       smallest pressure, smallest Theorem 1 margin, largest slope (M and M_f), and the relaxed cells and the kinetic
+//       energy the relaxation turned into internal energy). Header slot 15 (p-floor clips) is 0 with pos=1.
+// Every key must be one of those listed here (exit status 2 otherwise), and the keys of test rp (rL uL pL rR uR pR x0
+// bc) and of test wave (k amp var M u0) are refused on the other tests.
 // output file (out=): header of 20 doubles, then rho, u, p (N doubles each). Header: N xlo xhi eps steps |
 //   mass momentum energy at t = 0 | at t = T | limited fraction, viol_lo, viol_hi, mean a, p-floor clips,
 //   FCT bound violation, below-host fraction, mean s2_eff (weighted by |A_rho|), viol_joint (slots 11-19; ldo only,
@@ -37,6 +60,10 @@
 //   state; default eps = 1); u0=<velocity> sets the base velocity (default 1; u0=0: a stationary wave, every face a
 //   stagnation point). With these keys the one-step Fourier matrix of (rho, q, E) can be measured
 //   (learned/golden_test.py, experiments/verify_prototype.py).
+// test "rp": a Riemann problem on [0, 1] (learned/SPEC.md, section 11), eps = 1, cfl 0.4: keys rL uL pL rR uR pR
+//   (default Sod: 1 0 1 0.125 0 0.1; rho and p must be > 0), x0=<jump> (default 0.5), T (default 0.2),
+//   bc=transmissive|periodic (default transmissive; periodic: the jump at x0 is joined by a second one at x = 0, e.g.
+//   rL=rR=1 pL=pR=0.1 uL=2 uR=-2 gives a collision at x0 and an expansion at x = 0 in one periodic box).
 // Test set and initial data follow experiments/1d/main1d.cpp of the MEC repository.
 #include <cstdio>
 #include <cstdlib>
@@ -44,6 +71,7 @@
 #include <cstring>
 #include <map>
 #include <random>
+#include <set>
 #include <string>
 #include <vector>
 #include "ldo1d.hpp"
@@ -66,8 +94,32 @@ int main(int argc, char** argv)
         if (!eq) { std::fprintf(stderr, "bad option %s\n", argv[k]); return 2; }
         kv[std::string(argv[k], eq - argv[k])] = std::string(eq + 1);
     }
+    // every key must be known, and a test's own keys are refused on the other tests (learned/SPEC.md, section 11)
+    static const std::set<std::string> known = {
+        "M", "T", "a", "amp", "bc", "ce", "cev", "cfl", "closure", "dose", "dump", "evmax", "fct", "gmaxit",
+        "grestart", "gtol", "jacobi", "k", "mguard", "out", "p2cap", "pL", "pR", "peps", "picard", "pm0", "pnewton",
+        "pos", "prelax", "ptheta", "rL", "rR", "s2", "startup", "trace", "u0", "uL", "uR", "var", "warm", "weights",
+        "x0"};
+    for (const auto& kvp : kv)
+        if (!known.count(kvp.first)) { std::fprintf(stderr, "unknown key %s\n", kvp.first.c_str()); return 2; }
+    for (const char* key : {"rL", "uL", "pL", "rR", "uR", "pR", "x0", "bc"})
+        if (test != "rp" && kv.count(key)) { std::fprintf(stderr, "%s= is a key of test rp only\n", key); return 2; }
+    for (const char* key : {"k", "amp", "var", "M", "u0"})
+        if (test != "wave" && kv.count(key)) { std::fprintf(stderr, "%s= is a key of test wave only\n", key); return 2; }
     auto get = [&](const char* key, const std::string& dflt) {
         auto it = kv.find(key); return it == kv.end() ? dflt : it->second; };
+    // strict number of a key (test rp, positivity keys): the whole value must parse; false (with a message) otherwise
+    auto num = [&](const char* key, double dflt, double& v) {
+        auto it = kv.find(key);
+        if (it == kv.end()) { v = dflt; return true; }
+        char* end = nullptr;
+        v = std::strtod(it->second.c_str(), &end);
+        if (it->second.empty() || *end != '\0') {
+            std::fprintf(stderr, "bad value %s=%s\n", key, it->second.c_str());
+            return false;
+        }
+        return true;
+    };
 
     imex1d::Params H;
     double T = 0.0, xlo = 0.0, xhi = 1.0, cfl = 0.4;
@@ -92,6 +144,21 @@ int main(int argc, char** argv)
     else if (test == "rptworare")   { riemann(1, -1, 0.4, 1, 1, 0.4, 0.5); T = 0.15; }
     else if (test == "rptwoshocks") { riemann(1, 2, 0.1, 1, -2, 0.1, 0.5); T = 0.8; }
     else if (test == "rpcontact")   { riemann(1000, 1, 1e5, 0.01, 1, 1e5, 0.25); T = 0.5; }
+    else if (test == "rp") {   // Riemann problem with given states (learned/SPEC.md, section 11)
+        double rL, uL, pL, rR, uR, pR, x0;
+        if (!(num("rL", 1.0, rL) && num("uL", 0.0, uL) && num("pL", 1.0, pL) && num("rR", 0.125, rR)
+              && num("uR", 0.0, uR) && num("pR", 0.1, pR) && num("x0", 0.5, x0)))
+            return 2;
+        if (!(rL > 0.0 && rR > 0.0 && pL > 0.0 && pR > 0.0 && std::isfinite(rL) && std::isfinite(rR) && std::isfinite(pL)
+              && std::isfinite(pR) && std::isfinite(uL) && std::isfinite(uR) && std::isfinite(x0))) {
+            std::fprintf(stderr, "rp: rho and p must be finite and > 0, u and x0 finite\n");
+            return 2;
+        }
+        const std::string bc = get("bc", "transmissive");
+        if (bc == "periodic") H.bc = imex1d::BC::periodic;
+        else if (bc != "transmissive") { std::fprintf(stderr, "rp: bc must be transmissive or periodic\n"); return 2; }
+        riemann(rL, uL, pL, rR, uR, pR, x0); T = 0.2;
+    }
     else if (test == "smooth") {
         xlo = -1; xhi = 1; T = 2.0; H.bc = imex1d::BC::periodic; cfl = 0.95;
         rho.resize(N); u.assign(N, 1.0); p.assign(N, 1.0);
@@ -234,7 +301,19 @@ int main(int argc, char** argv)
             else P.s2_const = s2;
         }
         if (kv.count("mguard")) P.mach_guard = get("mguard", "0") != "0" ? 1 : 0;
-        try {   // refused configurations (learned/SPEC.md, sections 4 and 8)
+        // pressure positivity (learned/SPEC.md, section 11)
+        P.positivity = get("pos", "0") != "0";
+        P.pos_relax = get("prelax", "0") != "0";
+        double pnewton = P.pos_newton;
+        if (!(num("peps", P.p_eps, P.p_eps) && num("ptheta", P.pos_theta, P.pos_theta) && num("pm0", P.pos_M0, P.pos_M0)
+              && num("pnewton", pnewton, pnewton)))
+            return 2;
+        if (!(pnewton >= 1.0 && pnewton <= 1e9 && pnewton == std::floor(pnewton))) {
+            std::fprintf(stderr, "ldo1d: pos_newton must be an integer >= 1\n");
+            return 2;
+        }
+        P.pos_newton = (int)pnewton;
+        try {   // refused configurations (learned/SPEC.md, sections 4, 8 and 11)
             ldo1d::check_config(P);
             if (!(P.host.cfl > 0.0 && P.host.cfl <= 1.0))
                 throw std::invalid_argument("ldo1d: cfl must be in (0, 1] (the band [nu^2, 1] is empty for nu > 1)");
@@ -284,6 +363,14 @@ int main(int argc, char** argv)
         else
             std::printf("stability domain: not validated for this configuration (Mach guard off), max face Mach number "
                         "%.4g\n", cx.st.max_mach);
+        if (P.positivity)
+            std::printf("positivity: p_eps=%.17g theta=%.17g M0=%.17g pnewton=%d pos_floored_solve=%ld "
+                        "pos_floored_final=%ld pos_newton=%ld pos_newton_max=%ld pos_nonconv=%ld pos_min_p=%.17g "
+                        "pos_margin=%.17g pos_M_max=%.17g pos_relax=%d pos_relax_cells=%ld pos_relax_energy=%.17g\n",
+                        P.p_eps, P.pos_theta, P.pos_M0, P.pos_newton,
+                        cx.st.pos_floored_solve, cx.st.pos_floored_final, cx.st.pos_newton, cx.st.pos_newton_max,
+                        cx.st.pos_nonconv, cx.st.pos_min_p, cx.st.pos_margin, cx.st.pos_M_max, P.pos_relax ? 1 : 0,
+                        cx.st.pos_relax_cells, cx.st.pos_relax_energy);
         if (cx.want_dump) {
             const std::string& fn = kv["dump"];
             FILE* fd = std::fopen(fn.c_str(), "wb");
