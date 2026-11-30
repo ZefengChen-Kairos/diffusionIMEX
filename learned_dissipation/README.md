@@ -187,11 +187,12 @@ differences. Item 2 (FCT bound relaxation) is round 2.
   geometric mean of L1(rho) / L1(LW-FCT) over the 21 suite cases is 0.735 (MEC: 1.053). It is better than LW-FCT on
   19 cases and better than MEC on 18.
 * **Networks:** neither trained network is adopted.
-  - R1 (trained from LW-FCT) converges to that constant corner and is 1.5% worse. On the M = 5.35 colliding streams,
-    which are out of its training distribution, it is 35% worse than LW-FCT.
+  - R1 (trained from LW-FCT) ends near that constant corner on most faces and is 1.5% worse than it (suite
+    geometric mean). On the M = 5.35 colliding streams, which are out of its training distribution, it is 35% worse
+    than LW-FCT.
   - R2 (trained from the corner) learned to add dissipation behind strong shocks. It reduces the colliding-streams
-    error by 17-60% relative to S2MAX at every N and CFL. Elsewhere its gains depend on the CFL, and it is 10-19%
-    worse than S2MAX on Toro5 at N >= 800.
+    error by 17-60% relative to S2MAX at every tested N (100-1600, cfl 0.4) and CFL (0.2-0.9, N = 400). Elsewhere
+    its gains depend on the CFL, and it is 10-19% worse than S2MAX on Toro5 at N >= 800.
 * **Positivity:** the whole LW-FCT family, both networks included, hits the pressure floor on the colliding streams
   at cfl <= 0.3. The density-only FCT does not prevent it.
 * **Round 2:** the plan (exact joint set beyond the corner, a positivity bound, harder and longer training

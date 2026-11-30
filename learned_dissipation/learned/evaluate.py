@@ -22,6 +22,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -41,19 +42,23 @@ BASE = {"host": ("host", []), "MEC": ("mec", []), "LW-FCT": ("ldo", ["dose=lw"] 
         # non-learned control for the dispersion channel: LW-FCT with s2 = s2_hi = 0.75 (1 - nu^2) at every face
         S2MAX: ("ldo", ["dose=lw", "s2=0.75"] + RS.FIX)}
 DOM = re.compile(r"faces outside (\d+)")
-SOLVES = re.compile(r"pressure solves: (\d+), capped (\d+), worst relative residual ([0-9.eE+-]+)")
+SOLVES = re.compile(r"pressure solves: (\d+), capped (\d+), worst relative residual (\S+?),")
 GROUPS = ("smooth", "contacts", "riemann", "other")
 
 
-def run(test, N, method, opts, outdir, name):
-    """One main_ldo1d run; the output file lives in this process's own directory and is removed after reading."""
+def run(test, N, method, opts, outdir, name, binary=None):
+    """One main_ldo1d run; the output file lives in this process's own directory and is removed after reading.
+    binary: this evaluation's copy of main_ldo1d (a concurrent RS.build() cannot swap it mid-run)."""
     out = os.path.join(outdir, re.sub(r"[^A-Za-z0-9_.-]", "_", name) + ".bin")
-    p = subprocess.run([RS.BIN, test, str(N), method, *opts, f"out={out}"], check=True, capture_output=True, text=True)
+    p = subprocess.run([binary or RS.BIN, test, str(N), method, *opts, f"out={out}"], check=True, capture_output=True,
+                       text=True)
     raw = np.fromfile(out)
     os.remove(out)
     h, a = raw[:20], raw[20:]
     n = int(h[0])
     m, s = DOM.search(p.stdout), SOLVES.search(p.stdout)
+    if method == "ldo" and (m is None or s is None):
+        raise RuntimeError(f"{name}: no stability-domain or pressure-solve line in the output of main_ldo1d:\n{p.stdout}")
     return dict(rho=a[:n], u=a[n:2 * n], p=a[2 * n:3 * n], steps=int(h[4]), mean_a=float(h[14]), clips=int(h[15]),
                 mean_s2=float(h[18]), viol_joint=float(h[19]), fct_viol=float(h[16]),
                 outside=int(m.group(1)) if m else 0, finite=bool(np.all(np.isfinite(a[:3 * n]))),
@@ -71,6 +76,12 @@ def tv(v):
     return float(np.sum(np.abs(np.diff(v))))
 
 
+def tv_ratio(v, ref):
+    """TV(v) / TV(ref); None when the reference is constant (the pressure of the pure contact RP0)."""
+    t = tv(ref)
+    return tv(v) / t if t > 1e-12 * float(np.max(np.abs(ref))) else None
+
+
 def riemann_cases(N):
     out = []
     for name, (tid, L, R, x0, T) in RS.RIEMANN.items():
@@ -79,6 +90,12 @@ def riemann_cases(N):
         r, u, p = exact_riemann.solve(x, T, x0, L, R)
         out.append(dict(name=name, test=tid, N=N, ref=r, ref_u=u, ref_p=p, closed=False))
     return out
+
+
+def suite_names():
+    """Names of RS.cases(False) without computing its references (the MUSCL cache is gitignored)."""
+    return ([*RS.RIEMANN] + [f"Smooth_cfl{c}_N{N}" for c in (0.95, 0.4) for N in (100, 200, 400)]
+            + [f"Contact_p{p:g}" for p in (1, 1e3, 1e5)] + ["CollidingPulses", "Blast"])
 
 
 def group_of(name):
@@ -103,7 +120,8 @@ def geo(res, keys, num, den, dedup_contacts=False):
 
 def summarize(res, label, weights, ok_all, n_expected):
     suite = [k for k, v in res.items() if not v["_extra"]]   # the 21 cases of run_suite.py
-    assert len(suite) == n_expected, f"{len(suite)} suite cases found, run_suite.py has {n_expected}"
+    if len(suite) != n_expected:
+        raise RuntimeError(f"{len(suite)} suite cases found, run_suite.py has {n_expected}")
     lw = "LW-FCT"
     groups = {}
     for g in GROUPS:
@@ -119,6 +137,17 @@ def summarize(res, label, weights, ok_all, n_expected):
             c["runs"] += 1
             c["total"] += r["clips"]
             c["cases"].append(k)
+    capped = {}
+    for k, row in res.items():
+        for m, r in row.items():
+            if m.startswith("_") or not r.get("capped"):
+                continue
+            c = capped.setdefault(m, dict(runs=0, capped=0, solves=0, worst_relres=0.0, cases=[]))
+            c["runs"] += 1
+            c["capped"] += r["capped"]
+            c["solves"] += r["solves"]
+            c["worst_relres"] = max(c["worst_relres"], r["relres"])
+            c["cases"].append(f"{k} {r['capped']}/{r['solves']}")
     return dict(weights=weights, label=label, all_checks_ok=bool(ok_all), n_suite=len(suite),
                 geo_mean_ratio_vs_lw_suite=geo(res, suite, label, lw),
                 geo_mean_ratio_s2max_vs_lw_suite=geo(res, suite, S2MAX, lw),
@@ -130,7 +159,7 @@ def summarize(res, label, weights, ok_all, n_expected):
                 wins_vs_lw=int(sum(res[k][label]["L1"] < res[k][lw]["L1"] for k in suite)),
                 wins_vs_s2max=int(sum(res[k][label]["L1"] < res[k][S2MAX]["L1"] for k in suite)),
                 s2max_wins_vs_lw=int(sum(res[k][S2MAX]["L1"] < res[k][lw]["L1"] for k in suite)),
-                pressure_floor_clips=clips)
+                pressure_floor_clips=clips, capped_pressure_solves=capped)
 
 
 def evaluate(args):
@@ -141,6 +170,8 @@ def evaluate(args):
     methods[args.label] = ("ldo", ["dose=net", f"weights={W}"] + RS.FIX)
     cases = RS.cases(False)
     n_expected = len(cases)
+    if [c["name"] for c in cases] != suite_names():
+        raise RuntimeError("suite_names() is out of date with run_suite.cases()")
     riemann_ids = {v[0] for v in RS.RIEMANN.values()}
     for c in cases:                       # the suite's Riemann cases with u, p references
         if c["test"] in riemann_ids:
@@ -156,14 +187,17 @@ def evaluate(args):
             cases.append(c)
 
     outdir = tempfile.mkdtemp(prefix="eval_", dir=RS.RUNS)   # per process: concurrent evaluations do not collide
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(128 + signal.SIGTERM))   # so that the finally below runs
     res, ok_all = {}, True
     try:
+        binary = os.path.join(outdir, "main_ldo1d")
+        shutil.copy2(RS.BIN, binary)
         for c in cases:
             row = {}
             for label, (meth, opts) in methods.items():
                 if label in c.get("skip_base", ()):
                     continue
-                d = run(c["test"], c["N"], meth, opts + c.get("extra", []), outdir, f"{c['name']}_{label}")
+                d = run(c["test"], c["N"], meth, opts + c.get("extra", []), outdir, f"{c['name']}_{label}", binary)
                 ok = check(d, meth)
                 ok_all &= ok
                 rho = d["rho"][: c["N"]] if c.get("half") else d["rho"]
@@ -172,7 +206,7 @@ def evaluate(args):
                 if "ref_p" in c:
                     r.update(L1u=float(np.mean(np.abs(d["u"] - c["ref_u"]))),
                              L1p=float(np.mean(np.abs(d["p"] - c["ref_p"]))),
-                             tv_rho=tv(rho) / tv(c["ref"]), tv_p=tv(d["p"]) / max(tv(c["ref_p"]), 1e-300),
+                             tv_rho=tv_ratio(rho, c["ref"]), tv_p=tv_ratio(d["p"], c["ref_p"]),
                              minp=float(d["p"].min()), minp_exact=float(c["ref_p"].min()))
                 if meth == "ldo":
                     r.update(mean_a=d["mean_a"], mean_s2=d["mean_s2"], viol_joint=d["viol_joint"],
@@ -196,22 +230,32 @@ def from_json(args):
     with open(args.from_json) as f:
         stored = json.load(f)
     res = stored["results"]
-    suite_names = {c["name"] for c in RS.cases(False)}
+    names = set(suite_names())
     for k, row in res.items():
-        row.setdefault("_extra", k not in suite_names)   # outputs of the first version have no _extra flag
-    labels = [m for m in next(iter(res.values())) if not m.startswith("_") and m not in BASE]
+        row.setdefault("_extra", k not in names)   # outputs of the first version have no _extra flag
+        for m, r in row.items():                         # TV(p) / max(0, 1e-300) of RP0 in results written before the fix
+            if not m.startswith("_") and r.get("tv_p") is not None and r["tv_p"] > 1e100:
+                r["tv_p"] = None
+    first = next(iter(res.values()))
+    missing = [m for m in ("LW-FCT", S2MAX) if m not in first]
+    if missing:
+        sys.exit(f"{args.from_json}: no {' and '.join(missing)} results (written before the control was added)")
+    labels = [m for m in first if not m.startswith("_") and m not in BASE]
     if args.label not in labels:
-        assert len(labels) == 1, f"pick the network with --label from {labels}"
+        if len(labels) != 1:
+            sys.exit(f"{args.from_json}: pick the network with --label from {labels}")
+        if args.label is not None:
+            print(f"--label {args.label} is not in {args.from_json}; using {labels[0]}", file=sys.stderr)
         args.label = labels[0]
     ok_all = all(r["ok"] for row in res.values() for m, r in row.items() if not m.startswith("_"))
     W = stored.get("summary", {}).get("weights", "?")
-    return res, ok_all, len(suite_names), W
+    return res, ok_all, len(names), W
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("weights", nargs="?")
-    ap.add_argument("--label", default="NET")
+    ap.add_argument("--label", default=None, help="name of the network column (default NET)")
     ap.add_argument("--out", default=None)
     ap.add_argument("--md", default=None)
     ap.add_argument("--extra-N", default="100,200,800")
@@ -219,6 +263,10 @@ def main():
     args = ap.parse_args()
     if (args.weights is None) == (args.from_json is None):
         ap.error("give either the weights or --from-json")
+    if args.from_json is None and args.label is None:
+        args.label = "NET"
+    if args.label is not None and (args.label in BASE or args.label.startswith("_")):
+        ap.error(f"--label {args.label}: the baseline names and names starting with '_' are reserved")
     res, ok_all, n_expected, W = from_json(args) if args.from_json else evaluate(args)
     summary = summarize(res, args.label, W, ok_all, n_expected)
     print(json.dumps(summary))
@@ -242,8 +290,8 @@ def write_md(res, label, summary, path):
              f"every face) {summary['geo_mean_ratio_s2max_vs_lw_suite']:.4f}; {label} / {S2MAX} "
              f"{summary['geo_mean_ratio_vs_s2max_suite']:.4f}.  {label} is better than LW-FCT on "
              f"{summary['wins_vs_lw']} and than {S2MAX} on {summary['wins_vs_s2max']} of {summary['n_suite']} cases "
-             f"({S2MAX} better than LW-FCT on {summary['s2max_wins_vs_lw']}).  With the three contact cases counted "
-             f"once: {label} / LW-FCT {c1['net_vs_lw']:.4f}, {S2MAX} / LW-FCT {c1['s2max_vs_lw']:.4f}, {label} / "
+             f"({S2MAX} better than LW-FCT on {summary['s2max_wins_vs_lw']}).  With the {g['contacts']['n']} contact cases "
+             f"counted once: {label} / LW-FCT {c1['net_vs_lw']:.4f}, {S2MAX} / LW-FCT {c1['s2max_vs_lw']:.4f}, {label} / "
              f"{S2MAX} {c1['net_vs_s2max']:.4f}.", "",
              f"| group | cases | {S2MAX} / LW-FCT | {label} / LW-FCT | {label} / {S2MAX} |", "|---|---|---|---|---|"]
     for name in GROUPS:
@@ -254,6 +302,12 @@ def write_md(res, label, summary, path):
     lines += ["", "Pressure-floor clips (counted, not a failing check): "
               + ("; ".join(f"{m}: {v['total']} in {v['runs']} runs ({', '.join(v['cases'])})" for m, v in clips.items())
                  if clips else "none" if recorded else "not recorded in these results") + ".", "",
+              "Pressure solves stopped at the GMRES iteration cap (counted, not a failing check): "
+              + ("; ".join(f"{m}: {v['capped']} of {v['solves']} solves in {v['runs']} runs, worst relative residual "
+                           f"{v['worst_relres']:.1e} ({', '.join(v['cases'])})"
+                           for m, v in summary.get("capped_pressure_solves", {}).items())
+                 if summary.get("capped_pressure_solves") else "none" if recorded else "not recorded in these results")
+              + ".", "",
               "| test | " + " | ".join(labels) + f" | {label} vs LW-FCT | {label} vs {S2MAX} |",
               "|" + "---|" * (len(labels) + 3)]
     first_extra = next((k for k, v in res.items() if v["_extra"]), None)
@@ -271,7 +325,8 @@ def write_md(res, label, summary, path):
               "|---|---|---|---|---|---|---|---|---|---|"]
 
     def trip(row, key, fmt):
-        return " / ".join(fmt.format(row[m][key]) if key in row.get(m, {}) else "-" for m in ("LW-FCT", S2MAX, label))
+        return " / ".join(fmt.format(row[m][key]) if row.get(m, {}).get(key) is not None else "-"
+                          for m in ("LW-FCT", S2MAX, label))
     for name, row in res.items():
         if "L1u" not in row.get("LW-FCT", {}):
             continue
