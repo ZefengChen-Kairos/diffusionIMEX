@@ -25,12 +25,20 @@ At each face, with lambda = dt/dx and the host Rusanov speed s = max(|u_L|, |u_R
 
 * exact fully discrete stable band of the forward-Euler host: **mu in [nu^2, 1]**
   (mu = nu^2 is Lax-Wendroff, mu = nu the Rusanov host, mu = 1 Lax-Friedrichs);
-  the linearised **coupled** IMEX step (implicit pressure included) has exactly the same band at every Mach number,
-  proven for converged Picard and checked for 1, 3 or 4 Picard iterations (`bands/FIRST_ORDER.md`);
+  the linearised **coupled** IMEX step (implicit pressure included) has exactly the same band, proven for converged
+  Picard at every Mach number and checked for 1, 3 or 4 lagged Picard iterations at M <= 1 (`bands/FIRST_ORDER.md`);
+  at supersonic M a fixed number of lagged iterations is stable only below a Mach-dependent face Courant number
+  (the Mach guard below);
 * with the upstream default of **2 lagged Picard iterations** a thin sliver just below mu = 1 is unstable at
   near-sonic Mach numbers for nu > 0.77 (about 0.4% growth per step at nu = 0.9, mu = 1, M = 1).
   The operator then caps the upper edge at `mu_cap_picard2_1d(nu)` (0.994 for nu > 0.77) automatically.
-  The host fix below uses 3 Picard iterations, which are stable on the whole band;
+  The host fix below uses 3 Picard iterations, stable on the whole band for M <= 1.5;
+* **Mach guard** (round-1 review, `learned/SPEC.md` section 4.1): with the host fix (ce=1, 3 Picard iterations) the
+  coupled step is stable on the whole (mu, s2) product set only for nu <= nu*(M): 1 up to M = 1.55, 0.862 at M = 2,
+  0.746 at M = 10, 0.7425 as M -> inf (nu = 0.95 at M = 2 grows by 11% per step even at the host dose). `run()` limits
+  dt so that nu <= nu_limit(M) at every face (1 up to M = 1.5, linear to 0.7 at M = 2, 0.7 beyond); this binds only
+  where M > 1.5 and nu > 0.7, so no stored result changes. ce=1 with 2 Picard iterations is unstable even at subsonic
+  M and is refused; the 2-Picard cap holds for M <= 1 only (opt-in guard `mguard=1` on the upstream path);
 * the dose is a level `a in [-1, 1]` (a network outputs it through tanh):
   `a = -1 -> nu^2`, `a = 0 -> nu` (the host, reproduced bit for bit), `a = +1 -> 1` (or the Picard-2 cap),
   linear in between;
@@ -39,9 +47,12 @@ At each face, with lambda = dt/dx and the host Rusanov speed s = max(|u_L|, |u_R
   density, with the same factor applied to all components, so the effective level stays inside
   [mu_target, nu], i.e. inside the band.
 
-Dose policies implemented so far (no learning yet): `host` (a = 0), `lw` (a = -1, i.e. Lax-Wendroff + FCT),
-`lxf` (a = +1), `const` (any a), `ev` (entropy viscosity of Guermond et al., mapped into the band).
-The learned policy is the next stage; it will be trained through a differentiable twin of exactly this operator.
+Dose policies: `host` (a = 0), `lw` (a = -1, i.e. Lax-Wendroff + FCT), `lxf` (a = +1), `const` (any a), `ev`
+(entropy viscosity of Guermond et al., mapped into the band), and `net` (round 1 of the learned dose, `learned/`):
+a 8-32-32-2 network maps 8 dimensionless face features to the level a and a dispersion coefficient s2 inside the
+product set [nu^2, mu_hi] x [-3, 3/4 (1 - nu^2)] of the exact joint set. The dispersion term -(1/6) s2 B2 is part of
+the anti-diffusive flux, so the FCT limits it too, and the effective pair stays admissible (convex combination).
+`s2=<value>` adds a constant dispersion coefficient to the other doses; `s2=0` (default) reproduces them bit for bit.
 
 ## Admissible sets (`bands/`)
 
@@ -98,7 +109,7 @@ Corrections from the independent review, all applied:
 
 Not analysed yet:
 - the exact 2D joint set with s2 > 0 (only a sufficient condition);
-- M > 1;
+- M > 1 for the second-order hosts and in 2D (the first-order 1D limits were measured in round 1, see the Mach guard);
 - the second-order host in 2D;
 - minmod's one-sided slopes;
 - the multiphase code's dissipation on kinetic-energy jumps.
@@ -115,7 +126,8 @@ E = p/(gamma-1) + k(q) instead of applying the conservative energy update. The p
 All three are needed together. `ce=1` alone pushes the unconverged GMRES residual (RP0) or the Picard defect
 (supersonic smooth flow at CFL 0.95 with heavy dissipation) into the pressure, which then hits its floor.
 With the full fix, mass, momentum and energy are conserved to round-off on every periodic test,
-and RP0 runs in about 5 s instead of about 60 s (all solves converge).
+and RP0 runs in about 5 s instead of about 60 s (all solves converge at the suite's CFL 0.4; at CFL 0.9-1 the GMRES of
+RP0 and the p0 = 1e5 contact still hits its iteration cap with the default tolerance 1e-10 and restart 30).
 
 ## First results (1D, non-learned doses)
 
@@ -161,8 +173,12 @@ each inside an exact admissible set:
 2. relaxing the FCT bounds at smooth extrema (to remove clipping and terracing);
 3. adding dissipation (a > 0) at the strongest shocks to remove overshoots.
 
-The network must be trained through a differentiable twin of exactly this operator, with a golden test against
-the C++ code with the operator switched on.
+The network is trained through a differentiable twin of exactly this operator (`learned/twin.py`). Round 1 (items 1
+and 3: the level a and the dispersion channel s2) is specified in `learned/SPEC.md` and implemented in both codes;
+`learned/golden_test.py` checks that they agree: initial data bit for bit, every step from the C++ trajectory to
+3.7e-16 (rho) and 2.6e-13 (q, E, p at the GMRES tolerance 1e-14), per-face dumps to 5.6e-15, the s2 term's Fourier
+symbol to 1.2e-15, the one-step 3x3 Fourier matrices against the linear model, and the gradients against finite
+differences. Item 2 (FCT bound relaxation) is round 2.
 
 ## Layout
 
@@ -176,11 +192,17 @@ the C++ code with the operator switched on.
     experiments/run_suite.py         1D comparison suite -> experiments/results/suite_1d.{md,json}
     experiments/verify_prototype.py  regression checks (bit-exact host, band, FCT bounds, conservation)
     experiments/upstream/            unchanged copies of the MEC repository's exact Riemann solver and MUSCL reference
+    host1d/ldo_net.hpp     the network of the learned dose (reads the netio text format)
+    learned/SPEC.md        contract between the C++ operator and the JAX twin (features, mapping, s2 term, Mach guard)
+    learned/netio.py       network weights I/O and initialisation
+    learned/twin.py        differentiable float64 JAX twin of ldo1d (run, step, training rollout)
+    learned/golden_test.py C++ vs twin: initial data, teacher-forced steps, dumps, Fourier tests, gradients, benchmark
 
 ## How to run
 
-    python learned_dissipation/experiments/verify_prototype.py      # about 2 min
+    python learned_dissipation/experiments/verify_prototype.py      # about 3.5 min
     python learned_dissipation/experiments/run_suite.py [--quick]
+    python learned_dissipation/learned/golden_test.py               # about 5.5 min (needs jax, float64 on CPU)
 
     python learned_dissipation/bands/first_order.py                 # about 5 min (proofs, checks, tables, figures)
     python learned_dissipation/bands/second_order.py
@@ -189,7 +211,7 @@ the C++ code with the operator switched on.
     g++ -std=c++17 -O2 -Wall -Wextra -I learned_dissipation/bands learned_dissipation/bands/tests/test_bands_first_order.cpp -o /tmp/t1 && /tmp/t1 learned_dissipation/bands/tables
     g++ -std=c++17 -O2 -Wall -Wextra learned_dissipation/bands/tests/test_bands_second_order.cpp -o /tmp/t2 && /tmp/t2 learned_dissipation/bands
 
-Requires g++ (C++17) and numpy; the band scripts also use scipy, sympy and matplotlib. Binaries are built into
+Requires g++ (C++17) and numpy; the band scripts also use scipy, sympy and matplotlib; `learned/` uses jax. Binaries are built into
 `learned_dissipation/build/` (ignored by git).
 
 ## Provenance

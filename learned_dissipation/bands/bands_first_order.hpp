@@ -253,7 +253,11 @@ inline double map_unit(double t, double lo, double hi) {
 // the 2-Picard sliver is larger.  s2 = -3 makes mu = 1 unstable for nu > 0.6455 and needs mu <= 0.9915 at
 // nu = 0.78 (0.963 at nu = 0.97), e.g. |lambda|^2 - 1 = 2.8e-2 at nu = 0.77, s2 = -3, mu = 1, M = 1.
 // s2 = +0.3 makes mu = 1 unstable for nu > 0.741.  So with picard = 2 keep s2 in [-2, 0], or run 1, 3 or
-// converged Picard iterations; those are stable on the whole (mu, s2) product set.
+// converged Picard iterations; those are stable on the whole (mu, s2) product set for M <= 1.
+// MACH LIMIT (round-1 review, learned/SPEC.md section 4.1): all of this is for the reassembly energy update and
+// M <= 1.  At supersonic M the capped 2-Picard band needs nu <= 0.708 (M = 1.1), 0.603 (1.5), ~0.51 (M >= 5);
+// 3 Picard iterations need nu <= 0.931 at M = 3 (0.742 as M -> inf with the conservative energy update); only the
+// converged iteration is stable at every M.  host1d/ldo1d.hpp limits dt accordingly (the Mach guard).
 inline double mu_cap_picard2_1d(double nu) { return std::fabs(nu) <= 0.77 ? 1.0 : 0.994; }
 
 // ---------------------------------------------------------------------------------------------

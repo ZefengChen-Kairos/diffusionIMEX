@@ -168,7 +168,7 @@ so p^{n+1} = (1 - kappa^K) p_inf + kappa^{K-1} gamma kappa p^n. This closed form
   The reproducible version is `tests/production/check_production.py`. It runs the same code on one Fourier mode (N = 32, k = 15, phi = 2.945). The one-step 3x3 matrix measured from the code by central differences, extrapolated to zero amplitude, matches `coupled_cons_1d` (lagged Picard) to 2.7e-9 relative. Spectral radius: picard = 2 gives 1.002006129 from code and model; picard = 3 gives 0.994427989 (code) vs 0.994427991 (model). A 3000-step nonlinear run grows by 1.002006479 per step.
   At finite amplitude the code differs from the linear model by an amount proportional to the amplitude. This comes from the kinks of the Rusanov speed max(|u_L|, |u_R|) and max|u|; it is not a model error.
   The prototype operator applies the cap automatically when picard = 2 (`host1d/ldo1d.hpp`, `Params::picard2_cap`). `experiments/verify_prototype.py` check 5 runs 1e-6 noise on a uniform M = 1 flow at nu = 0.9 with the Lax-Friedrichs dose for about 4270 steps. Uncapped it grows to 1.7e-4; capped, or with picard = 3, it decays to 8e-9.
-* Conservative rules for the prototype (verified on fine grids, Section 8): **mu <= mu_cap_picard2_1d(nu) = (nu <= 0.77 ? 1 : 0.994)** in 1D, and **hi_x + hi_y <= sum_cap_picard2_2d(nt) = 1 - min(0.006, 0.0125 nt)** in 2D (`box_2d(nu_x, nu_y, w_x, sum_cap)`). Alternatively run 1 or 3 Picard iterations, or converge Picard. See `figures/first_order_coupled.png` and `tables/first_order_picard2_caps.json`.
+* Conservative rules for the prototype (verified on fine grids, Section 8): **mu <= mu_cap_picard2_1d(nu) = (nu <= 0.77 ? 1 : 0.994)** in 1D, and **hi_x + hi_y <= sum_cap_picard2_2d(nt) = 1 - min(0.006, 0.0125 nt)** in 2D (`box_2d(nu_x, nu_y, w_x, sum_cap)`). Alternatively run 1 or 3 Picard iterations, or converge Picard (for M <= 1; at supersonic M see the last item of this section). See `figures/first_order_coupled.png` and `tables/first_order_picard2_caps.json`.
 * **Validity of these caps: s2 = 0 (independent review).** The R_p = 2 analysis above, the caps and their verification all use s2 = 0. With the dispersion channel the sliver changes:
   - For s2 in [-2, 0] the rules above stay valid (reviewer check: nu in [0.05, 0.997], mu in [nu^2, cap], 29 Mach numbers in [1e-6, 1]; max(|lambda|^2 - 1) = 2e-14).
   - Near the ends of the full-band range it grows. s2 = -3 makes mu = 1 unstable for nu > 0.6455, with largest stable mu 0.9926 at nu = 0.77, 0.9915 at 0.78 and 0.963 at 0.97. For example |lambda|^2 - 1 = 2.8e-2 at nu = 0.77, s2 = -3, mu = 1, M = 1.
@@ -176,7 +176,14 @@ so p^{n+1} = (1 - kappa^K) p_inf + kappa^{K-1} gamma kappa p^n. This closed form
   - These were confirmed with the agent's own block model and with a literal nonlinear grid implementation of the imex1.hpp step.
   - With R_p = 1, 3 or 4 every sampled point of the product set [nu^2, 1] x [s2_full_min, s2_full_max] stays stable (20 nu in [0.05, 0.99], 5 s2 values, 3 mu values, 19 Mach numbers; max 9e-14).
 
-  So with picard = 2, either keep s2 in [-2, 0] or use 1, 3 or converged Picard iterations.
+  So with picard = 2, either keep s2 in [-2, 0] or use 1, 3 or converged Picard iterations (for M <= 1).
+* **Supersonic Mach numbers and the conservative energy update (round-1 review; `learned/SPEC.md` section 4.1).** Everything above uses the reassembly energy update of `imex1.hpp` (ce=0) and M <= 1. With a fixed number of lagged Picard iterations the product set [nu^2, mu_hi] x [s2_lo, s2_hi] is stable only below a Mach-dependent face Courant number nu*(M) (linearised `ldo1d::step`, 7 x 7 grid of the product set plus the host point, 721 wave numbers; one-step Fourier matrices of the C++ agree with the model to 9e-9 for M >= 0.1):
+  - ce=0, 3 iterations: nu* = 1 up to M = 2.3, then 0.977 (2.5), 0.931 (3), 0.877 (5), 0.853 (20);
+  - ce=1 (the host fix), 3 iterations: nu* = 1 up to M = 1.55, then 0.991 (1.57), 0.952 (1.65), 0.862 (2), 0.787 (3), 0.746 (10), 0.7425 (1000). At nu = 0.95, M = 2 the step grows by 11% per step even at the host dose; rptwoshocks (far-field M = 5.35) runs with L1(rho) = 0.054 at CFL 0.8 but 1.24 at CFL 0.9;
+  - ce=0, 2 iterations with the cap: 0.994 up to M = 1.01, then 0.708 (1.1), 0.603 (1.5), 0.561 (2), 0.520 (5), 0.514 (20), so the cap holds for M <= 1 only;
+  - ce=1, 2 iterations: unstable even at subsonic M on the capped band with s2 = 0 (nu* = 0.62 at M = 0.85, 0.55 at M = 1);
+  - 1 iteration: unstable at M = 1.5 already at nu = 0.5.
+  The converged iteration (row 7 of the summary table) is stable at every M. `host1d/ldo1d.hpp` therefore limits the time step to nu <= nu_limit(M) at every face (the Mach guard; on by default with the host fix, nu_limit = 1 up to M = 1.5, linear to 0.7 at M = 2, 0.7 beyond) and refuses ce=1 with picard != 3.
 
 ## 6. Scope and caveats
 

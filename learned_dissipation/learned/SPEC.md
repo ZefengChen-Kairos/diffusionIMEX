@@ -6,7 +6,7 @@ and the differentiable JAX twin (`learned/twin.py`). Both must implement exactly
 
 Round 1 learns two channels per face: the dissipation level `a` and the dispersion coefficient `s2` (sigma_2).
 FCT bound relaxation is round 2. Everything learned runs on the first-order host with the host fix
-(`ce=1 jacobi=1 warm=1 picard=3`).
+(`ce=1 jacobi=1 warm=1 picard=3`) and its Mach guard (section 4), which is on by default with the host fix.
 
 ## 1. Face stencil and primitive values
 
@@ -36,16 +36,23 @@ Smoothness function (bounded in [-1, 1]; 1 for a linear profile, 0 next to a jum
     phi(a, b, ref) = 2 a b / (a^2 + b^2 + (1e-6 * ref)^2)
 
 For `v` in `{rho, p}` (using `rho_c`, `p_c` above): `D_L = v_1 - v_0`, `D_C = v_2 - v_1`, `D_R = v_3 - v_2`,
-`ref = 0.5 (v_1 + v_2)`. With `u_f = 0.5 (u_1 + u_2)`:
+`ref = 0.5 (v_1 + v_2)`, `phi_L = phi(D_L, D_C, ref)`, `phi_R = phi(D_R, D_C, ref)`. With `u_f = 0.5 (u_1 + u_2)` and the
+upwind weight of the `c_0` side
 
-    if u_f >= 0:  up = phi(D_L, D_C, ref),  dn = phi(D_R, D_C, ref)
-    else:         up = phi(D_R, D_C, ref),  dn = phi(D_L, D_C, ref)
+    r  = u_f / smax                      (in [-1, 1]; smax as in section 1)
+    wu = 0.5 + 0.5 r,   wd = 0.5 - 0.5 r
+    up = wu phi_L + wd phi_R,   dn = wu phi_R + wd phi_L       (C++: the two products, then the sum, in this order)
 
     x4 = up(rho), x5 = dn(rho), x6 = up(p), x7 = dn(p)
 
+In uniform flow (`u_1 = u_2`) this is the upwind/downwind pair (`wu` = 1 or 0); at a symmetric stagnation point
+(`u_1 = -u_2`) `up = dn`. The weight is continuous in the state: an earlier rule `u_f >= 0 ? (phi_L, phi_R) :
+(phi_R, phi_L)` broke mirror symmetry at `u_f = +-0` (both signs took the `c_0` side: |x4 - x4(mirrored)| up to 1.07 on
+a smeared stationary contact and 1.80 on a stationary wave) and switched for `|u_f|` at round-off level.
+
 All features are dimensionless, invariant under rho -> c rho, p -> c p, independent of eps (no sound speed: the dose
 stays asymptotic-preserving) and mirror symmetric (x -> -x, u -> -u maps the features of a face to those of the
-mirrored face).
+mirrored face; bit for bit in the C++, since `r -> -r` swaps `wu` and `wd` exactly).
 
 ## 3. Network
 
@@ -65,12 +72,57 @@ Default sizes 8-32-32-2 (1410 parameters). C++ accumulates `b[k]` first, then `m
     s2 range: if (P.picard2_cap && host.picard == 2): s2_lo = -2, s2_hi = 0
               else                                    s2_lo = -3, s2_hi = 0.75 * (1 - x0^2)
 
-`[nu^2, mu_hi] x [s2_lo, s2_hi]` is inside the exact joint admissible set of the first-order host
+`[nu^2, mu_hi] x [s2_lo, s2_hi]` is inside the exact joint admissible set of the explicit first-order host
 (`bands/FIRST_ORDER.md`: the full band [nu^2, 1] holds for s2 in [-3, 3/4 (1-nu^2)]; with 2 Picard iterations the cap
-`mu_hi` is valid for s2 in [-2, 0] only). During the first `startup` steps the dose is the host: `a = 0`, `s2 = 0`.
+`mu_hi` was derived for the reassembly update (`ce=0`), s2 in [-2, 0] and local Mach numbers M <= 1 only). During the
+first `startup` steps the dose is the host: `a = 0`, `s2 = 0`. The level used is `clamp(a, -1, 1)` (also for
+`dose=const` with `|a| > 1`); the dump and `Stats::sum_a` record the clamped value.
 
 The existing doses (`host`, `lw`, `lxf`, `const`, `ev`) get `s2 = clamp(P.s2_const, s2_lo, s2_hi)` at every face
 (after startup); `P.s2_const = 0` (default) must reproduce the current results bit for bit.
+
+### 4.1 Validated stability domain of the coupled step and the Mach guard
+
+The explicit joint set is exact for the coupled IMEX step with converged Picard iterations (`bands/FIRST_ORDER.md`).
+With a fixed number of lagged Picard iterations it is stable only in part of the (local Mach number, nu) plane. Measured
+with the linearised one-step matrix of `ldo1d::step` (uniform state, `eps = gamma M^2`, a 7 x 7 grid of the product set
+plus the host point, 721 wave numbers; spot checks in 50-digit arithmetic at M = 1e-6 and M = 100 .. 1e4; the one-step
+Fourier matrices of the C++ and of the twin agree with the model to 1.2e-8 for M >= 0.1, and to 1.4e-5 at M = 0.01
+where the round-off of the low-Mach pressure coupling limits the measurement), the largest stable face Courant number
+nu*(M) of the whole product set is
+
+| configuration | nu*(M) | domain used, `nu_limit(M)` |
+|---|---|---|
+| `ce=1 picard=3` (host fix) | 1 up to M = 1.55; 0.991 (1.57), 0.952 (1.65), 0.902 (1.8), 0.862 (2), 0.811 (2.5), 0.787 (3), 0.758 (5), 0.746 (10), 0.7425 (1000) | 1 for M <= 1.5, linear to 0.7 at M = 2, 0.7 beyond |
+| `ce=0 picard=3` | 1 up to M = 2.3; 0.977 (2.5), 0.931 (3), 0.877 (5), 0.853 (20), 0.852 (1000) | 1 for M <= 2, linear to 0.8 at M = 3, 0.8 beyond |
+| `ce=0 picard=2`, cap on (upstream) | 0.994 up to M = 1.01; 0.708 (1.1), 0.603 (1.5), 0.561 (2), 0.520 (5), 0.514 (20) | 0.99 for M <= 1, 0.45 above |
+
+The worst point is the corner `(mu = 1, s2 = s2_hi)` (the host fix) or `mu = 1` at `nu <= 0.77`, where the 2-Picard cap
+is 1 (upstream). Outside its domain the host fix is unstable even at the host dose (nu = 0.95, M = 2: 11% growth per
+step; rptwoshocks N = 200, whose far field has M = 5.35, runs with L1(rho) = 0.054 at cfl 0.8 but 1.24 at cfl 0.9
+and 2.22 at cfl 0.95, with thousands of pressure-floor clips). `ce=1 picard=2` is unstable even at s2 = 0 on the
+capped band, at subsonic Mach numbers (nu* = 0.62 at M = 0.85, 0.55 at M = 1: +2.8e-3 per step at nu = 0.6, M = 1,
+mu = 1). `picard=1` is unstable at M = 1.5 already at nu = 0.5. On the guard curve `nu = nu_limit(M)` the worst growth
+over 100 Mach numbers in [1e-3, 20] is at round-off level for all three configurations (2.7e-12 to 4e-12 depending on
+the sampling; in float64 it grows like M^2, 1.6e-10 at M = 40).
+
+* Local Mach number of a cell: `M_c = |u_c| / c_c`, `c_c = sqrt(gamma p_c / (eps rho_c))` with `rho_c`, `u_c`, `p_c` of
+  section 1 (the quantities of the time-step rule); of a face: `M_f = max(M_L, M_R)`.
+* `nu_limit(M)` = `nu_a` for `M <= M_a`, `nu_a + (nu_b - nu_a) ((M - M_a) / (M_b - M_a))` for `M_a < M < M_b`, `nu_b`
+  otherwise (also for NaN), with `(nu_a, M_a, M_b, nu_b)` from the table: `(1, 1.5, 2, 0.7)`, `(1, 2, 3, 0.8)`,
+  `(0.99, 1, 1, 0.45)`. Every other configuration (`picard = 1` or `>= 4` with `ce=0`, `p2cap=0`, the MK closure) has
+  no validated domain.
+* Mach guard (`ldo1d::run`, `Params::mach_guard`, key `mguard=`; on by default iff `ce=1`): `dt = min(cfl dx / spd,
+  T - t)`, then `dt = min(dt, min_f nu_limit(M_f) dx / smax_f)` over the faces `f = 0..N` (cells `f-1`, `f` through
+  `Ext`), from the state before the step. Where the guard does not bind, dt is the upstream value bit for bit; it binds
+  only where M > 1.5 and nu > 0.7 (host fix), so none of the stored results changes (all of them run at cfl 0.4, or at
+  cfl 0.95 on smooth with M <= 1.464). With the guard, rptwoshocks N = 200 with the host fix gives L1(rho) = 0.0552-0.0554
+  (host) and 0.0474-0.0490 (lw) at every cfl in [0.7, 1] (0.0554 and 0.0490 for cfl >= 0.85). On the upstream path (`ce=0`) the guard is off by default, so that
+  the LDO path with the host dose reproduces the upstream host bit for bit; there the run reports the faces outside
+  the domain (section 6).
+* Refused configurations (`ldo1d::check_config`, `main_ldo1d` exit status 2, `twin.Opts`): `picard < 1`; `ce=1` with
+  `picard != 3`; `dose=net` or `s2 != 0` with `closure=mk` (the band analysis with s2 covers the DK closure only);
+  `mguard=1` on a configuration without a validated domain; `cfl` outside (0, 1] (the band is empty for nu > 1).
 
 ## 5. Flux with the dispersion channel
 
@@ -97,9 +149,20 @@ so `(mu_eff, s2_eff)` is admissible.
 
 ## 6. Diagnostics
 
-`Stats` gains `sum_s2` (sum of `s2_eff` over faces) and `viol_joint` (max over faces of
-`max(lo - mu_eff, mu_eff - min(hi, mu_upper), 0)`, with `[lo, hi] = bands1::band_1d(x0, s2_eff)`; infinity if not ok).
-`main_ldo1d` writes `mean s2_eff` and `viol_joint` into header slots 18 and 19 (currently 0).
+`Stats` gains `sum_s2` (sum of `s2_eff` over faces), `sum_absA` and `sum_s2w` (sums of `|A_rho|` and of
+`|A_rho| s2_eff` over faces, `A_rho` the anti-diffusive density flux before limiting) and `viol_joint` (max over faces
+of `max(lo - mu_eff, mu_eff - min(hi, mu_upper), 0)`, with `[lo, hi] = bands1::band_1d(x0, s2_eff)`, and with the
+2-Picard cap also `max(s2_eff, -2 - s2_eff)`; infinity if not ok). `main_ldo1d` writes the `|A_rho|`-weighted mean
+`sum_s2w / sum_absA` (0 if `sum_absA = 0`) and `viol_joint` into header slots 18 and 19. The weighting removes faces
+whose anti-diffusive flux is at round-off level, where alpha (hence `s2_eff`) is arbitrary: their plain mean differed
+by up to 0.08 between the C++ and the twin on runs whose states agree to 1e-6. Slot 11 (limited fraction) keeps its
+definition (stored results) and still counts such faces; neither slot is a training signal or a tight golden check.
+
+`viol_joint` certifies membership in the explicit joint set only. It is not a stability certificate: the coupled step
+also needs every face inside the validated domain of section 4.1. `Stats` therefore also records `max_mach` (largest
+`M_f`), `dom_faces` (faces with `nu > nu_limit(M_f) + 1e-12`), `dom_excess` (max of `nu - nu_limit(M_f)`, 0 if every
+face is inside) and `guard_steps` (steps whose dt the guard reduced); `main_ldo1d` prints them (`stability domain:`
+line; the header has no free slot), or that the configuration has no validated domain.
 
 ## 7. Weights file (`learned/netio.py`)
 
@@ -110,39 +173,123 @@ Text: line 1 `LDONET v1`; line 2 the number of layers `L`; for each layer a line
 
 * `host1d/ldo_net.hpp`: `struct Net { load(path); eval(const double* x, double* z) const; n_in, n_out }`.
 * `ldo1d::Params`: `Dose::net`, `const Net* net = nullptr`, `double s2_const = 0.0`.
-* `main_ldo1d` keys: `dose=net weights=<file>`; `s2=<value>` (constant s2 for any dose); `dump=<file>`: per-face
-  records of the LAST step, `N+1` records of 15 doubles: `f, x0..x7, a, s2, alpha, mu_eff, s2_eff, nu`.
+* `main_ldo1d` keys: `dose=net weights=<file>`; `s2=<value>` (constant s2 of the doses host, lw, lxf, const, ev, as in
+  section 4; ignored with a warning for `dose=net`); `dump=<file>`: per-face records of the LAST step, `N+1` records
+  of 15 doubles: `f, x0..x7, a, s2, alpha, mu_eff, s2_eff, nu` (raw native float64, no header; N = number of cells,
+  `2 N` for blast; `a` clamped to [-1, 1]); `mguard=0|1` (Mach guard, section 4.1). Refused configurations: section 4.1.
+* Keys of the golden test (they change no result): `startup=<n>` (startup steps, default 5); `trace=<file>`: the
+  state before every step and after the last one, records of `3 + 4 N` doubles `steps t dt rho q E p` (the last
+  record holds the final state and `dt = 0`); test `wave` (entropy wave on [0, 1], periodic, eps = 1:
+  `rho = 1 + amp cos(2 pi k x)`, `u = p = 1`, keys `k=` and `amp=`; `var=u` or `var=p` puts the wave into u or p
+  instead, `M=<Mach>` sets `eps = gamma M^2`, so that the one-step Fourier matrix of (rho, q, E) can be measured;
+  `u0=<velocity>` sets the base velocity, default 1, e.g. `u0=0` for a stationary wave with a stagnation point at every
+  face).
 * All existing checks of `experiments/verify_prototype.py` keep passing; the existing doses with `s2 = 0` stay bit-identical
   (bit-exact host checks, and the stored `experiments/results/suite_1d.json` values for LW-FCT, EV-FCT, host+fix).
 * New verify checks: `s2` constant (+0.5, -1.5) and `net` with random weights, on the periodic tests with the host fix:
-  `viol_joint < 1e-14`, FCT bounds `< 1e-12`, conservation `< 1e-12`.
+  `viol_joint < 1e-14`, FCT bounds `< 1e-12`, conservation `< 1e-12`. Stability regression: the one-step Fourier
+  matrix of the C++ (test `wave`, `var=rho|u|p`, `M=`) against the linear model, and its spectral radius at the
+  product-set corners inside the validated domain of every configuration with one (<= 1 + 1e-9), outside it (> 1:
+  the domain is needed); rptwoshocks at cfl 0.9 with the host fix (guard on: L1(rho) < 0.1, no pressure-floor clips,
+  no face outside the domain; guard off: unstable); the refused configurations exit with status 2.
 
 ## 9. JAX twin (`learned/twin.py`)
 
 * float64 (`jax_enable_x64`), CPU.
 * Initial data identical to `main_ldo1d` for: sod, lax, toro3, toro4, toro5, toromod, dblrare, rptworare, rptwoshocks,
   rpcontact, smooth, contact, contact1e3, contact1e5, colliding, blast (default `T`, `cfl`, `eps`, BC, domain; blast on
-  the mirrored domain with `2 N` cells).
+  the mirrored domain with `2 N` cells), and wave (`k`, `amp`, `var`, `M`, `u0`; section 8).
 * `step`: replicates `ldo1d::step` for the DK closure: advective flux with all doses of section 4 (EV not required),
   FCT on/off, `picard` iterations, the pressure system solved exactly (dense or banded direct solve; the C++ solves it
-  by GMRES to its tolerance), the upstream energy reassembly (`ce=0`) or the conservative update (`ce=1`), and every
+  by GMRES to its tolerance) for the correction to the current Picard iterate, `p + A^{-1} (b - A p)`, so that exactly
+  uniform regions stay exactly uniform as with the C++ GMRES (the elimination of `A^{-1} b` leaves round-off noise
+  there, which the FCT then limits), the upstream energy reassembly (`ce=0`) or the conservative update (`ce=1`), and every
   floor (`RHO_MIN`, `P_MIN`) where the C++ applies it. The state carries `rho, q, E, p` (`p` is the stored pressure
   used as the first Picard iterate, exactly as `State::p`).
-* `run`: replicates `ldo1d::run` (acoustic CFL for the first `startup` steps, `dt = min(cfl dx / spd, T - t)`, loop
-  while `t < T - 1e-13`).
-* Training rollout: `lax.scan` over a fixed maximum number of steps, steps with `t >= T` masked (identity, with a safe
-  dummy `dt` so that no NaN or inf is formed in the unselected branch), `dt` under `stop_gradient`, optional
-  `jax.checkpoint` per step; jit-able, vmap-able over initial states of the same `N` and BC.
+* `run`: replicates `ldo1d::run` (acoustic CFL for the first `startup` steps, `dt = min(cfl dx / spd, T - t)`, the
+  Mach guard of section 4.1, loop while `t < T - 1e-13`) and the `Stats` of section 6; refuses what section 4.1
+  refuses (`Opts` validation; `cfl` outside (0, 1]); checks the network shapes (8 inputs, 2 outputs, consistent layers).
+* Training rollout: `lax.scan` over a fixed maximum number of steps (static; a rollout stops there even if t < T:
+  check `reached(t, consts)`, size it with `steps_needed()`, bucket problems by step count, since masked steps cost as
+  much as active ones), steps with `t >= T` masked (identity, with the safe dummy `dt = min(cfl dx / max(|u| + c),
+  the CFL rule)`: positive and finite also for a flow at rest, where `cfl dx / max(|u|, 1e-14)` gave dt ~ 1e11 and NaN
+  gradients), `dt` under `stop_gradient`, `jax.checkpoint` per step (default on), truncated backpropagation
+  (`tbptt=K`: `stop_gradient` on the carried state every K active steps); jit-able, vmap-able over initial states of
+  the same `N` and BC; `make_rollout` caches the jitted function, converts its inputs to float64 jax arrays (no retrace
+  for numpy inputs) and can shard the batch over host devices.
+* Gradient defaults: `fct_grad='reg'` with `fct_grad_delta = 1e-6` (the Zalesak ratios differentiated with the inflow
+  padded by 1e-6 times the local density bound; 1e-10 gave a biased gradient on FCT-active runs). `fct_grad='exact'`
+  and `'frozen'` are diagnostics only (NaN/inf, or biased). For input-sensitive networks the full-horizon gradient
+  explodes: train with `tbptt` (20..100) and global-norm clipping (`clip_by_global_norm`, log `global_norm`).
+* The loss is discontinuous at round-off level (an operator property shared with the C++, section 10): where the
+  anti-diffusive density flux is at round-off level, the Zalesak factor jumps between 0 and 1 and multiplies the O(1)
+  momentum and energy parts (the review traced a jump of 0.38 L0 on dblrare at its symmetry plane; the golden test meets
+  the same mechanism on rptwoshocks, where an FMA-contracted round-off difference flips alpha at the symmetry-plane face
+  and changes q by 4% in one step). AD ignores the jumps; finite differences see them (on lax N = 200 a single step
+  size of 1e-5 gave the wrong sign for one direction). Making the limiter continuous at round-off scale would change
+  every FCT dose, including the stored LW-FCT/EV-FCT/host+fix results, so it is a round-2 change; until then down-weight
+  symmetric stagnation problems (dblrare) in the loss or average them over a few cfl jitters.
+* Accepted round-off-level differences to the C++: FMA contraction and fusion (1 ulp); XLA flushes subnormal results to
+  zero where g++ keeps them (so the exact-zero tests of the FCT can differ at a subnormal); batched (vmap, sharded) and
+  single runs agree only to round-off times the operator's sensitivity, not bit for bit.
 
 ## 10. Golden test, gradient check, benchmark (`learned/golden_test.py`)
 
-* C++ runs use the host fix plus `gtol=1e-14 grestart=<N+8> gmaxit=<large>` so that the pressure solves converge.
-* Final `rho, u, p`: max abs difference / max abs value per field. Target `<= 1e-9`; report every case.
-* Per-face dump of the last step (features, `a`, `s2`, `alpha`): target `<= 1e-10`.
+* C++ runs use the host fix plus `gtol=1e-14 grestart=<N+8> gmaxit=100000` so that the pressure solves converge;
+  rpcontact and contact1e5 use `gtol` 3e-10 and 2e-11, the smallest tolerances their GMRES attains (no smaller one
+  converges: the relative residual cannot be evaluated more accurately, because of cancellation in `A p` where
+  `sig_c h >> 1/(gamma-1)`).
+* Final `rho, u, p`: max abs difference / max abs value per field; report every case. Target
+  `<= max(1e-9, 10 spread)`; equal step counts only where the run is not chaotic (spread <= 1e-9): on chaotic runs a
+  round-off difference can change the number of steps by one without any defect (rptwoshocks with a saturating random
+  network: 808 vs 807 steps while every teacher-forced step agrees to 1.6e-14), and the final-state target carries little
+  information there; the teacher forcing below is the precise check. The operator is discontinuous at round-off level (one FCT factor per face, computed from
+  the density alone, multiplies all three components; the Zalesak branch is chosen by the sign of the density jump;
+  inflows at round-off level give arbitrary ratios) and the smoothness features amplify round-off by up to
+  `1/(1e-6 ref)`, so on many runs a round-off perturbation grows to 1e-7..1e-1 (the C++ itself moves that much under a
+  1-ulp change of `cfl`), and 1e-9 is attainable only where the run is insensitive. The spread of a run is the
+  largest final-state change of the C++ under `cfl` + 1 ulp, `cfl` + 2 ulp and a 10x looser `gtol` (the twin solves
+  exactly, the C++ to `gtol`), and of the twin under `cfl` + 1 ulp.
+* Teacher forcing (the precise check that both implement the same map): from the C++ state before every step
+  (`trace=`), the twin's `dt` (with the Mach guard) and one twin step against the C++'s next state, per field relative
+  to max |field|: `dt <= 1e-14`, `rho <= 1e-14`, `q, E, p <= max(1e-11, 1e3 gtol)` (the C++ solves to the relative
+  residual `gtol`; measured: rho <= 7.8e-16; q, E, p <= 2.6e-13 at gtol 1e-14, up to 2.3e-12 on a startup=0 step, and
+  16..250 gtol at the loose tolerances). A step that fails under jit is evaluated once more op by op (no FMA
+  contraction, the C++ arithmetic) and counted as FMA-degenerate: at a face whose anti-diffusive density flux is at
+  round-off level while its momentum and energy parts are O(1) (the symmetry plane of rptwoshocks with a network dose),
+  an FMA-contracted round-off difference flips the FCT factor between 0 and 1 and changes q by 4% (op by op: 2e-16).
+* Per-face dump of the last step (features, `a`, `s2`, `alpha`, `mu_eff`, `s2_eff`, `nu`), the twin's computed from the
+  C++ state before that step: target `<= 1e-10`.
 * Cases: every dose (host, lw, lxf, const a = -0.5 with s2 = 0.5, const a = 0.3 with s2 = -1.5, net with two random
   networks from `netio.init_random`) on sod; lw and net on toro3, rpcontact, contact1e5, dblrare, smooth (cfl 0.95 and
-  0.4), colliding (N = 400) and blast; the upstream path without the host fix (host and lw) with a looser tolerance.
-* Gradient check: a scalar loss of the final density, directional derivatives along 5 random parameter directions from
-  `jax.jvp` vs central finite differences; target relative error `<= 1e-5` (report outliers caused by FCT switching).
+  0.4), colliding (N = 400) and blast; two constant networks at corners of the (a, s2) product set (a = -1 with
+  s2 = s2_hi, a = +1 with s2 = s2_lo) on sod and smooth; lw and net on smooth at cfl 0.99; host, lw and net on
+  rptwoshocks at cfl 0.9 (the Mach guard binds at every step) and lw on toro3 at cfl 0.9 (the guard's ramp); N = 200
+  otherwise (blast: 400 cells). With the host fix no face may lie outside the validated domain in either
+  implementation. The upstream path without the host fix (host and lw; picard 2 with the cap, upstream reassembly,
+  GMRES from 0 without preconditioner) on sod, toro3, rpcontact, contact1e5, dblrare, smooth (cfl 0.95), colliding and
+  blast, and net (s2 range [-2, 0]) on sod and smooth, with the same checks and a looser `gtol` where that GMRES needs
+  one: rpcontact 1e-9 (it attains no `gtol <= 1e-10`), contact1e5 1e-10.
+* Fourier test of the dispersion channel on both implementations: test `wave`, one step at `nu = cfl` (`startup=0`,
+  `T = cfl dx`), dose const, FCT off: the amplification of mode k within `1e-12` of
+  `G = 1 - 2 mu S - i nu sin(phi) [1 + (2/3) s2 S]` (mu from `s_of_level`, s2 clamped as in section 4).
+* One-step Fourier matrix of (rho, q, E) on both implementations against the linear model
+  (`experiments/verify_prototype.py`, `coupled_matrix`): test `wave` with the wave in rho, u or p separately, M = 0.01,
+  0.3, 1, 2, nu = 0.3 and 0.9, dose const with (a, s2) in {(-1, -3), (0, -1.5), (0.5, 0.1425), (1, 0.5)} (clamped),
+  FCT off, for `picard=3` with `ce=1` and `ce=0` and `picard=2` (cap) with `ce=0`; central differences extrapolated to
+  zero amplitude from 1e-6 and 1e-7: `max |G - G_model| / max(1, |G|) <= 1e-6` for M >= 0.1, `5e-5` at M = 0.01 (the
+  round-off of the low-Mach pressure coupling limits the measurement to 1.4e-5 for every amplitude). The entropy-wave
+  test above has u = 1, so q u = q and k u = k: it cannot detect errors in the momentum and energy components of B2.
+* Gradient check: a scalar loss of the final density (`mean((rho - rho0)^2)`, sod and smooth, N = 50, 30 steps, dose net
+  from `netio.init_lw`, `fct_grad_delta = 1e-10`, which is exact on these runs: the check of the AD machinery; the
+  default pad 1e-6 changes them by up to 3e-2 relative, on the direction with the smallest derivative, and is reported), directional derivatives along 5 random parameter
+  directions from `jax.jvp` vs central finite
+  differences with the `dt` sequence frozen (`dt` is under `stop_gradient`, section 9), best of h = 1e-3 .. 1e-6; target
+  relative error `<= 1e-5` (report outliers caused by FCT switching); the reverse mode (`grad . v`) equals `jvp` to 1e-10.
+  These short runs cannot see the bias of the FCT derivative pad; so also: lax and toro3, N = 200, full T, `grad . v`
+  along 20 random unit directions against central differences at frozen dt, taken as the median over the step sizes
+  1e-3, 3e-4, ..., 1e-6 (the loss jumps at round-off-level FCT decisions, so a single step size is unreliable):
+  `|AD - FD| / |FD| <= 0.25` and cosine `>= 0.99` with the default pad (measured 0.027 / 0.99991 on lax and 0.105 /
+  0.99931 on toro3; the former pad 1e-10 gives 0.032 / 0.99987 and 2.35 / -0.733).
 * Benchmark: jit compile time, forward and forward+backward wall time of the training rollout for N = 100 and 200,
   batch 1 and 8 (vmap), 200 steps.

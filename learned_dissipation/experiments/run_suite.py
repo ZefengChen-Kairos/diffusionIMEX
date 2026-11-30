@@ -57,7 +57,8 @@ EV_SWEEP = [0.25, 0.5, 1.0, 2.0, 4.0]
 def build():
     os.makedirs(RUNS, exist_ok=True)
     src = os.path.join(ROOT, "host1d", "main_ldo1d.cpp")
-    deps = [src, os.path.join(ROOT, "host1d", "ldo1d.hpp"), os.path.join(ROOT, "bands", "bands_first_order.hpp")]
+    deps = [src, os.path.join(ROOT, "host1d", "ldo1d.hpp"), os.path.join(ROOT, "host1d", "ldo_net.hpp"),
+            os.path.join(ROOT, "bands", "bands_first_order.hpp")]
     if (not os.path.exists(BIN)) or os.path.getmtime(BIN) < max(os.path.getmtime(d) for d in deps):
         subprocess.run(["g++", "-O2", "-std=c++17", "-Wall", "-Wextra", "-o", BIN, src], check=True)
 
@@ -72,7 +73,7 @@ def run(test, N, method, opts, tag):
     x = h[1] + (np.arange(n) + 0.5) * (h[2] - h[1]) / n
     return dict(x=x, rho=a[:n], u=a[n:2 * n], p=a[2 * n:3 * n], steps=int(h[4]),
                 tot0=h[5:8], tot1=h[8:11], limited=h[11], viol_lo=h[12], viol_hi=h[13], mean_a=h[14],
-                clip_p=h[15], fct_viol=h[16], below=h[17])
+                clip_p=h[15], fct_viol=h[16], below=h[17], mean_s2=h[18], viol_joint=h[19])
 
 
 def muscl_reference(name, init, xlo, xhi, NF, T, eps, bc, cfl=0.4):
