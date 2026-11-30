@@ -6,8 +6,9 @@ Every problem runs the host fix (ce=1 picard=3, Mach guard on) with the network 
 (no masked steps); its reference is the exact solution at the time t reached (dt is under stop_gradient, so t is a
 constant for the gradient).  Four buckets (static grid and S):
 
-    periodic N=100 S=80, periodic N=200 S=120  entropy waves: u, p uniform (|u| in [0.3, 2], p in [0.05, 1e5], i.e.
-                                               M from ~5 down to ~3e-3), rho a random mix of Fourier modes, boxes
+    periodic N=100 S=80, periodic N=200 S=120  entropy waves: u, p uniform (|u| in [0.3, 2], p in [0.05, 1e5]; the
+                                               per-problem max Mach number of the training pools is 6e-4 to 11,
+                                               median 0.11), rho a random mix of Fourier modes, boxes
                                                (contact pairs) and Gaussian pulses, density ratios 1.01..10;
                                                cfl in [0.3, 0.99]
     transmissive N=100 S=40, N=200 S=80        random Riemann problems: shock tubes, general states, colliding

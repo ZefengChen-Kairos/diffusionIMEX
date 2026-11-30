@@ -180,6 +180,23 @@ and 3: the level a and the dispersion channel s2) is specified in `learned/SPEC.
 symbol to 1.2e-15, the one-step 3x3 Fourier matrices against the linear model, and the gradients against finite
 differences. Item 2 (FCT bound relaxation) is round 2.
 
+**Round 1 result** (`learned/ROUND1.md`, reviewed independently):
+
+* **Pipeline:** the training pipeline is correct. The gain comes from the dispersion channel, not from learning.
+* **Non-learned control:** S2MAX is LW-FCT with s2 = 0.75 (1 - nu^2) at every face (`dose=lw s2=0.75`). Its
+  geometric mean of L1(rho) / L1(LW-FCT) over the 21 suite cases is 0.735 (MEC: 1.053). It is better than LW-FCT on
+  19 cases and better than MEC on 18.
+* **Networks:** neither trained network is adopted.
+  - R1 (trained from LW-FCT) converges to that constant corner and is 1.5% worse. On the M = 5.35 colliding streams,
+    which are out of its training distribution, it is 35% worse than LW-FCT.
+  - R2 (trained from the corner) learned to add dissipation behind strong shocks. It reduces the colliding-streams
+    error by 17-60% relative to S2MAX at every N and CFL. Elsewhere its gains depend on the CFL, and it is 10-19%
+    worse than S2MAX on Toro5 at N >= 800.
+* **Positivity:** the whole LW-FCT family, both networks included, hits the pressure floor on the colliding streams
+  at cfl <= 0.3. The density-only FCT does not prevent it.
+* **Round 2:** the plan (exact joint set beyond the corner, a positivity bound, harder and longer training
+  problems, held-out selection) is at the end of `learned/ROUND1.md`.
+
 ## Layout
 
     bands/FIRST_ORDER.md, SECOND_ORDER.md     derivations, proofs, verification, review notes
@@ -197,12 +214,21 @@ differences. Item 2 (FCT bound relaxation) is round 2.
     learned/netio.py       network weights I/O and initialisation
     learned/twin.py        differentiable float64 JAX twin of ldo1d (run, step, training rollout)
     learned/golden_test.py C++ vs twin: initial data, teacher-forced steps, dumps, Fourier tests, gradients, benchmark
+    learned/exact.py       exact references of the training problems (Riemann problems, periodic entropy waves)
+    learned/train.py       round-1 training (pools, truncated backpropagation, Adam, 4-device shard_map)
+    learned/evaluate.py    C++ suite evaluation of trained weights against host, MEC, LW-FCT, EV-FCT and S2MAX
+    learned/ROUND1.md      round-1 results, review and round-2 plan
+    learned/weights/round1/  the two round-1 checkpoints (not adopted), their configs and training logs
 
 ## How to run
 
     python learned_dissipation/experiments/verify_prototype.py      # about 3.5 min
     python learned_dissipation/experiments/run_suite.py [--quick]
     python learned_dissipation/learned/golden_test.py               # about 5.5 min (needs jax, float64 on CPU)
+    XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned_dissipation/learned/train.py \
+        --out learned_dissipation/build/train/r1                    # 1-1.3 s per iteration on 4 CPUs
+    python learned_dissipation/learned/evaluate.py learned_dissipation/learned/weights/round1/r2_it250.txt --label R2 \
+        --out learned_dissipation/build/eval/r2.json --md learned_dissipation/build/eval/r2.md   # the 1D suite in C++
 
     python learned_dissipation/bands/first_order.py                 # about 5 min (proofs, checks, tables, figures)
     python learned_dissipation/bands/second_order.py

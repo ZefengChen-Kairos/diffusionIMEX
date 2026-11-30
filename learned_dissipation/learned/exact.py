@@ -17,7 +17,10 @@ The rescaled Euler equations of the host with eps = 1 are the standard ones, so 
 problems (u = q / rho, p the stored pressure).
 """
 import numpy as np
-import jax.numpy as jnp
+import jax
+
+jax.config.update("jax_enable_x64", True)   # also when run on its own (the self-test); twin.py does the same
+import jax.numpy as jnp  # noqa: E402
 
 G = 1.4
 GM1 = G - 1.0

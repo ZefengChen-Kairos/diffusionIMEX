@@ -1,0 +1,67 @@
+{
+ "out": "build/train/r2",
+ "iters": 1500,
+ "batch": 16,
+ "pool": 2048,
+ "val": 128,
+ "val_every": 50,
+ "lr": 0.002,
+ "seed": 0,
+ "init_bias": -4.0,
+ "init_bias_s2": 4.0,
+ "baseline": "s2max",
+ "buckets": [
+  {
+   "name": "per100",
+   "kind": "periodic",
+   "N": 100,
+   "S": 80,
+   "K": 20
+  },
+  {
+   "name": "per200",
+   "kind": "periodic",
+   "N": 200,
+   "S": 120,
+   "K": 20
+  },
+  {
+   "name": "rp100",
+   "kind": "riemann",
+   "N": 100,
+   "S": 40,
+   "K": 20
+  },
+  {
+   "name": "rp200",
+   "kind": "riemann",
+   "N": 200,
+   "S": 80,
+   "K": 20
+  }
+ ],
+ "n_dev": 4,
+ "opts_net": {
+  "dose": "net",
+  "a_const": 0.0,
+  "s2_const": 0.0,
+  "fct": true,
+  "cons_energy": true,
+  "picard": 3,
+  "picard2_cap": true,
+  "startup": 5,
+  "acoustic_dt": false,
+  "solver": "auto",
+  "fct_grad": "reg",
+  "fct_grad_delta": 1e-06,
+  "feat_grad": "exact",
+  "defect": true,
+  "mach_guard": null
+ },
+ "sizes": [
+  8,
+  32,
+  32,
+  2
+ ]
+}
