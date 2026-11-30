@@ -5,8 +5,8 @@ Round 2 makes three changes to round 1 (`ROUND1.md`), then trains and evaluates 
 1. **Pressure positivity.** The method of arXiv:2608.15837, sections 3.4-3.5, replaces round 1's a-posteriori pressure
    clip. A conservative floor relaxation is added, because the method alone does not bound the internal energy
    (`SPEC.md`, section 11).
-2. **The output mapping.** It now covers the exact joint admissible set beyond the corner of round 1's product set
-   (`SPEC.md`, section 12).
+2. **The output mapping.** It now reaches beyond the corner of round 1's product set into the exact joint admissible
+   set (`SPEC.md`, section 12).
 3. **Training data, loss and model selection** (`train.py --round 2`).
 
 ## Summary
@@ -20,8 +20,9 @@ Round 2 makes three changes to round 1 (`ROUND1.md`), then trains and evaluates 
     failure and no runaway in cells with matter on the stress grid. LeBlanc L1(rho) is 4.3e-3, against 7.1e-3 for
     round 1.
 - **The exact joint set (section 2).**
-  - The network can now reach the whole exact admissible set beyond round 1's corner: s2 up to 1.45 (1 - nu^2), and
-    mu on the exact band. The coupled step stays stable inside the validated domain.
+  - The network can now go beyond round 1's corner into the exact admissible set. s2 reaches 1.45 (1 - nu^2), below
+    the fold (far below it at small nu), and mu covers the whole exact band. The coupled step stays stable inside the
+    validated domain.
   - The best constant on the set, LW+s2f0.85, gives 0.968 of S2MAX on the suite.
   - The review found a NaN at cfl 1 in the C++ band; it is fixed, and no result changes.
 - **The network (sections 3-5).**
@@ -31,7 +32,8 @@ Round 2 makes three changes to round 1 (`ROUND1.md`), then trains and evaluates 
   - **Selection.** The checkpoint was chosen on problems disjoint from the suite (run r2c, iteration 300).
   - **C++ suite** (21 cases, none used for training or selection): 0.927 of S2MAX, 0.681 of LW-FCT and 0.958 of
     LW+s2f0.85, better than S2MAX on 14 of 21.
-    - Gains: contacts -22 %, RP0 -28 %, smooth at cfl 0.4 -28 % and -17 % (N = 100, 200), shock tubes -4 % to -8 %.
+    - Gains: contacts -22 %, RP0 -28 %, smooth at cfl 0.4 -28 % and -17 % (N = 100, 200), Lax, MovingSod, Toro3 and
+      Toro4 -4 % to -8 % (Sod -1 %).
     - Losses: CollidingStreams +8 % (+6 % to +15 % in the sweeps); smooth at N = 400, +9 % at cfl 0.4 and +4 % at
       cfl 0.95.
   - **Held-out twin problems** (a different mix; held out for r2b's checkpoints): 0.996-0.999 of S2MAX.
@@ -132,7 +134,7 @@ host).
 
 The coupled step stays linearly stable on the extended set inside the validated domain (spectral radius - 1
 <= 1.4e-13), so the Mach guard is unchanged. Admissibility holds by construction: `viol_joint` stays at round-off.
-The twin's band, `bands_jax.band_capped`, agrees with the C++ to about 2e-15 (the edges are ill-conditioned near the
+The twin's band, `bands_jax.band_capped`, agrees with the C++ to about 3e-15 (the edges are ill-conditioned near the
 cap). The corner network reproduces S2MAX to round-off per step in both implementations. With converged pressure
 solves the final states agree to 6e-14 on sod and smooth; an FCT decision that flips at round-off can still make a
 visible difference (dblrare: 6.9e-3 at the default GMRES tolerance).
@@ -141,9 +143,9 @@ visible difference (dblrare: 6.9e-3 at the default GMRES tolerance).
 the fold. Near `x0 = 1` the fold and the cap both vanish like `1 - x0`, and the fold loses its relative accuracy:
 for `x0` within 3.3e-15 of 1, as at the fastest face of a cfl = 1 run, the band came out empty below the cap. The
 network dose then turned the state into NaN (smooth at cfl 1 with r2b's network and with a random network), and
-`s2f` from 1.25 to 1.45 silently used `mu = mu_upper` at those faces. The C++ now uses `ldo1d::band_capped`, with the
+`s2f` above 1.2 (up to the cap 1.45) silently used `mu = mu_upper` at those faces. The C++ now uses `ldo1d::band_capped`, with the
 twin's closed forms and brackets (each edge bracketed by `mu = x0`, no fold). It is never empty, and it equals
-`band_1d` bit for bit wherever `1 - x0 >= 1e-14` (and `x0 >= 1e-20`, which every face of a run satisfies). The twin,
+`band_1d` bit for bit wherever `1 - x0 >= 1e-14` (down to `x0` ~ 1e-30, far below any face of a run). The twin,
 so the training, was not affected, and no evaluation run comes near cfl 1 (largest 0.95), so no result changes.
 `verify_prototype` check 9 and golden part 8 now include smooth at cfl = 1.
 
@@ -152,7 +154,8 @@ so the training, was not affected, and no evaluation run comes near cfl 1 (large
 Changes from round 1:
 - **Host and mapping.** The round-2 host and mapping: `Opts(dose='net', map2=True, **HOST_FIX2)`.
 - **Initial network.** The corner: output biases (-1, 0) and zero output weights give `(a, s2) = (-1, s2_c)` at
-  every face, which runs S2MAX to round-off. The loss is normalised by S2MAX, so 1 means "as good as the corner".
+  every face, so each step is S2MAX's to round-off (whole runs can differ where an FCT decision flips at round-off).
+  The loss is normalised by S2MAX, so 1 means "as good as the corner".
 - **Data.** Riemann problems are stronger. The ranges below are those of the generated pools (2 x 2048 problems):
   - pressure ratios up to 1e6;
   - initial density ratios up to 5.9e3 for the contacts and 825 otherwise (99th percentile 0.7e3-1e3). With the
@@ -194,7 +197,8 @@ Changes from round 1:
 
 **r2c.** The same run with the disjoint selection set (`--sel-set disjoint --sel-alt --save-ckpts`).
 - **Same run as r2b.** With the same seed, the pools and every update are those of r2b. All 1225 training and
-  validation records of the two logs are identical apart from the selection scores, and so are the last weights.
+  validation records of the two logs are identical apart from the selection scores and wall-clock times, and so are
+  the last weights.
   r2c also scores the suite set, and reproduces r2b's score at every checkpoint. Only the choice of `best.txt` differs.
 - **Disjoint-set score.** It is worse than S2MAX at first: 1.042 at iteration 50 and 1.036 at 100. From iteration
   150 on it stays between 0.995 and 1.016 (iterations 250, 300, 650, 750, 1150: 0.997, 0.995, 0.996, 0.997, 0.996;
@@ -206,8 +210,8 @@ Changes from round 1:
 
 The C++ runs record the mean level and the `|A_rho|`-weighted mean `s2_eff` of every run. Values for r2c iteration
 300, with r2b iteration 650 in brackets:
-- **Level.** It lies between -0.953 and -0.996 on every suite case: the network stays at the frontier
-  `mu = mu_min(x0, s2)`.
+- **Level.** Excluding the 5 startup steps (where `a = 0`), its mean level is -0.996 to -1.000 (-0.981 to -1.000),
+  against exactly -1 for S2MAX: the network stays at or very near the frontier `mu = mu_min(x0, s2)`.
 - **Dispersion.** The effective constant is `c = 0.75 x` the ratio of the network's mean `s2_eff` to S2MAX's. (For
   LW+s2f0.85 this proxy gives 0.84-0.85, against the exact 0.85.) Its values:
   - smooth at cfl 0.95: 0.82-0.85 (0.83-0.86);
@@ -218,9 +222,8 @@ The C++ runs record the mean level and the `|A_rho|`-weighted mean `s2_eff` of e
   - Blast 1.10 (1.12), Toro3 and Toro4 1.12 (1.14), Toro5 and CollidingStreams 1.16 (1.19).
 
 So the network acts like the constant control on the frontier, with a `c` that depends on the problem: about 0.85 on
-smooth flow at high cfl, 1 on contacts, 1.1-1.2 at strong shocks. It never leaves the frontier. In particular it
-does not add dissipation behind strong shocks, which round 1's R2 had learned: the mean level on CollidingStreams is
--0.996 (-0.994).
+smooth flow at high cfl, 1 on contacts, 1.1-1.2 at strong shocks. It does not add dissipation behind strong shocks,
+which round 1's R2 had learned: on CollidingStreams its mean level after startup is -0.999 (-0.997).
 
 ## 4. Evaluation in C++
 
@@ -270,7 +273,7 @@ problems disjoint from it, so for r2c the whole suite is held out.
 - **No inflation by the overlap.** The two choices give the same suite numbers, 0.927 and 0.925, and the four
   checkpoints differ by at most 0.003.
 - **The suite is not a neutral sample.** Four of its 21 cases are contact problems (the three contacts and RP0),
-  where the network gains 22-29 %. On the four suite cases outside both selection sets that are not contacts (Toro5,
+  where the network gains 22-28 % (r2b it 650: 25-29 %). On the four suite cases outside both selection sets that are not contacts (Toro5,
   CollidingStreams, CollidingPulses, Blast), the network is worse than S2MAX: 1.024 for r2c it 300 and 1.031 for r2b
   it 650. The contacts at p = 1e3 and RP0, outside r2b's set, gain as much as the selected contacts.
 
@@ -300,7 +303,7 @@ relative to S2MAX:
 | **geometric mean** | **1.319** | **1.005** | **0.999** | **0.996** | **0.999** | **0.995** |
 
 On problems it was not selected on, r2b is about as good as S2MAX: 0.996-0.999.
-- **What holds.** The gains on contacts (-24 %) and strong shock tubes (-7 % to -9 %) hold here too.
+- **What holds.** The gains on contacts (-22 % to -24 %) and strong shock tubes (-7 % to -9 %) hold here too.
 - **What cancels them.** The smooth entropy wave at 200 cells per wavelength costs a factor 2.
 - **r2c.** Even the best of its checkpoints on this set, chosen on it, is only 0.995. Its contact gains are smaller
   (-21 %) and its loss on the wave too (1.82).
@@ -324,8 +327,11 @@ The effective `c` on this wave (N = 200, from the mean `s2_eff`) shows how much 
 - **cfl 0.9.** Its `c` is 0.84-0.85, the constant's, yet it beats LW+s2f0.85 in every cell of the table. There its
   local modulation helps, but not enough to return to the corner.
 
-S2MAX stays best on this wave except at N = 50, M = 0.05. Smooth flow at N = 400 in the suite shows the same. The
-network has not learned to return to the corner where the flow is smooth and well resolved.
+At N = 200, S2MAX beats both the network and LW+s2f0.85 in every cell. At N <= 100 a larger `c` can still pay at
+M = 0.05 (the networks 0.93 at N = 100, cfl 0.9; LW+s2f0.85 0.87 at N = 100, cfl 0.5), and LW+s2f0.85 also wins at
+N = 50, cfl 0.5, M = 0.3. The network's losses on smooth flow at N = 400 in the suite fit the same trend. There the
+network loses at both cfl, while LW+s2f0.85 gains at cfl 0.4 (0.92) and loses more than the network at cfl 0.95
+(1.12). The network has not learned to return to the corner where the flow is smooth and well resolved.
 
 ## 6. Assessment and next steps
 
@@ -335,8 +341,9 @@ failures of the paper's method alone are removed, and every run that floors noth
 **The network.**
 - **On the suite** (held out for r2c), it is 7 % better than S2MAX in geometric mean and 4 % better than the best
   constant.
-- **On a different held-out mix** it is no better than S2MAX.
-- **Its gains** are on contacts (-22 % to -29 %) and strong shock tubes (-4 % to -9 %).
+- **On a different mix of problems** it is no better than S2MAX. That mix is held out for r2b's checkpoints of the
+  same run (0.996-0.999); r2c, selected on it, scores 0.995.
+- **Its gains** are on contacts (-22 % to -28 %) and shock tubes (-4 % to -8 %).
 - **Its losses** are on well-resolved smooth flow (up to a factor 2 at 200 cells per wavelength) and on
   CollidingStreams (+8 %).
 
@@ -347,7 +354,7 @@ Next:
 1. **Resolution.** Train on pure smooth, well-resolved problems (single and few-mode entropy and acoustic waves at
    50-400 cells per wavelength, N = 400), so that the loss rewards returning to the corner there. Check that the
    features can tell resolution apart.
-2. **Strong shocks.** Find out why the level never leaves the frontier behind strong shocks, where round 1's R2 added
+2. **Strong shocks.** Find out why the level stays at the frontier behind strong shocks, where round 1's R2 added
    dissipation (CollidingStreams), and add stagnation problems of that kind to the data.
 3. **FCT bound relaxation at smooth extrema** (item 5 of the round-2 plan): clipping at extrema costs accuracy on
    smooth flow as well.

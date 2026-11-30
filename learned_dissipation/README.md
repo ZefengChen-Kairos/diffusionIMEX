@@ -206,13 +206,15 @@ differences. Item 2 (FCT bound relaxation) is not done yet.
   - On 495 near-vacuum and strong-shock stress runs it has no hard failure and no runaway in cells with matter;
     the method alone has 29 hard failures.
   - LeBlanc L1(rho) is 4.3e-3, against 7.1e-3 for round 1.
-* **Exact joint set:** the network's output mapping (`map2=1`) covers the exact admissible set beyond round 1's
-  corner. The best constant on it (`s2f=0.85`) gives 0.968 of S2MAX.
+* **Exact joint set:** the network's output mapping (`map2=1`) reaches beyond round 1's corner into the exact
+  admissible set (s2 up to 1.45 (1 - nu^2), mu on the whole exact band). The best constant on it (`s2f=0.85`) gives
+  0.968 of S2MAX.
 * **Network:** chosen on problems disjoint from the suite.
-  - Suite (21 cases): 0.927 of S2MAX and 0.681 of LW-FCT. Contacts gain 22 % and shock tubes 4-8 %; CollidingStreams
-    loses 8 % and smooth flow at N = 400 4-9 %.
-  - On a different held-out mix of problems it equals S2MAX. On well-resolved smooth flow, the extra dissipation that
-    its larger dispersion coefficient needs costs up to a factor 2.
+  - Suite (21 cases): 0.927 of S2MAX and 0.681 of LW-FCT. Contacts gain 22 %, and Lax, MovingSod, Toro3 and Toro4
+    4-8 %; CollidingStreams loses 8 % and smooth flow at N = 400 4-9 %.
+  - On a different mix of problems (held out for earlier checkpoints of the same run) it equals S2MAX. On
+    well-resolved smooth flow, the extra dissipation that its larger dispersion coefficient needs costs up to a factor
+    2.
   - It is not adopted as a general replacement for S2MAX. Next: resolution-aware training, dissipation behind strong
     shocks, and the FCT relaxation at smooth extrema.
 

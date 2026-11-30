@@ -4,7 +4,8 @@
 
 --round 2 (the default; learned/ROUND2.md): the round-2 host (ce=1 picard=3, pressure positivity with the floor
 relaxation, SPEC section 11) and the output mapping on the exact joint set (map2, SPEC section 12); the loss is
-normalised by S2MAX (the corner, which is also the initial network: output biases (-1, 0), zero output weights);
+normalised by S2MAX (the corner; the initial network outputs it at every face: output biases (-1, 0), zero output
+weights, so each step is S2MAX's to round-off);
 stronger problems (collisions with each side up to 10 times the mean sound speed, pressure ratios up to 1e6,
 expansions up to 87 % of the vacuum limit, cfl down to 0.1), jumps on faces, the velocity error weighted by the exact
 density, longer truncation windows, per-problem gradient clipping (at 5x the running median of the bucket's
@@ -580,7 +581,7 @@ def main():
     ap.add_argument("--init-bias-s2", type=float, default=0.0, help="output bias of the s2 channel")
     ap.add_argument("--init-gain", type=float, default=None,
                     help="scale of the initial output weights (default 0.05 in round 1; 0 in round 2: the initial "
-                         "network outputs the corner at every face, so it runs S2MAX to round-off)")
+                         "network outputs the corner at every face, so each step is S2MAX's to round-off)")
     ap.add_argument("--baseline", choices=sorted(BASELINES2), default=None,
                     help="normalisation of the loss: lw (LW-FCT), s2max (LW-FCT with s2 at the corner at every face) or "
                          "front085 (round 2 only: s2f = 0.85 on the exact set); default lw in round 1, s2max in round 2")

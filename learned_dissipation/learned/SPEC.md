@@ -669,9 +669,10 @@ Per face, with `x0 = min(nu, 1)` (feature `x[0]`) and `n = 1 - x0^2`:
   - In floating point the fold test is ill-conditioned near `x0 = 1`, where `s2_max_1d(x0)` and the cap both vanish
     like `1 - x0`. `bands1::band_1d` declared the band empty below the cap for `x0` within 3.3e-15 of 1: 9 of the last
     2e6 doubles below 1 at `s2 = 1.45 n`, 3 at `1.4 n`. Such a face is the fastest face of a cfl = 1 run: on smooth at
-    cfl 1 and N = 100, 19 of the 98 steps after startup have a face with `0 < 1 - x0 < 3.3e-15`. There the state turned
-    NaN with some networks, `viol_joint` became infinite, and `s2f` gave `mu = mu_upper`. So neither implementation
-    evaluates the fold (next item).
+    cfl 1 and N = 100, 16 to 28 of the 98 steps after startup (depending on the dose) have a face with
+    `0 < 1 - x0 < 3.3e-15`. There `viol_joint` became infinite, the network dose gave NaN where `a <= 0` (and
+    `mu = mu_upper` where `a > 0`), and `s2f` gave `mu = mu_upper`. So neither implementation evaluates the fold (next
+    item).
 - **s2.** The corner is interior and reached at `z1 = 0`, with an O(1) slope on both sides:
   - `z1 >= 0`: `s2 = clamp(s2_c + n z1, s2_lo, s2_cap)`;
   - `z1 < 0`: `s2 = clamp(s2_c + (s2_c - s2_lo) z1, s2_lo, s2_cap)`.
@@ -682,12 +683,13 @@ Per face, with `x0 = min(nu, 1)` (feature `x[0]`) and `n = 1 - x0^2`:
   - elsewhere, the edge of `{Psi <= 0}` bracketed by `[x0^2, x0]` (lower) and `[x0, 1]` (upper), which is never empty.
     The C++ finds it with `bands1::detail::convex_edge` (Newton, probing, bisection), the twin with 64 bisection steps
     and one Newton step;
-  - in C++ it equals `band_1d` bit for bit wherever `1e-20 <= x0` and `1 - x0 >= 1e-14` (no difference on 3.8e6
-    sampled points). Below `x0 ~ 1e-30` the two stop at different points above the edge, but no face of a run gets
-    there (`dt > 1e-13`, `smax >= 1e-14`). Closer to 1 the sampled differences stay below 2e-15;
-  - the C++ and the twin agree to about 2e-15 (largest sampled differences: 1.6e-15 near the cap, 2.1e-15 for `x0`
-    within 1e-13 of 1). The edges are ill-conditioned near the cap, where both are about 1e-15 from 60-digit
-    references.
+  - in C++ it equals `band_1d` bit for bit wherever `1 - x0 >= 1e-14` and `x0 >= 1.2e-30` (no difference on 3.8e6
+    sampled points with `x0 >= 1e-20` and on 6e5 with `x0` in [1e-30, 1e-20], where differences appear only below
+    1.12e-30). Below that the two stop at different points above the edge, but no face of a run gets there
+    (`x0 >= 1e-27 / dx`: `dt > 1e-13`, `smax >= 1e-14`). Closer to 1 the sampled differences stay below 2e-15;
+  - the C++ and the twin agree to about 3e-15 (largest sampled differences: 2.9e-15 at `s2 = 1.45 (1 - x0^2)` with
+    `1 - x0` ~ 1e-12 .. 1e-9, 2.4e-15 for `x0` within 1e-13 of 1). The edges are ill-conditioned near the cap, where
+    both are within 1.7e-15 of 60-digit references.
 
   The mapping from the band:
   - `mu_lo = lo`, which equals `x0^2` for `s2 <= s2_c`;
@@ -756,7 +758,7 @@ radius `<= 1 + 1e-9` inside the domain.
   under `stop_gradient`, followed by one differentiable Newton step on `Psi`, which gives the exact implicit
   derivative.
 - **Accuracy.** Values agree with the C++ `band_1d` to 6.7e-16 on the 5250 points of the band table in that range,
-  and with `ldo1d::band_capped` to about 2e-15 on random samples (largest differences near the cap and for `x0` within
+  and with `ldo1d::band_capped` to about 3e-15 on random samples (largest differences at the cap and for `x0` within
   1e-13 of 1, where the band is that narrow). Against a 40-digit
   reference, the derivatives of the edge solver are accurate to 1.3e-10 (`s2`) and 1.6e-11 (`x0`); float64 central
   differences resolve only 1.3e-7 and 1.3e-6 near `x0 = 1`.
@@ -774,7 +776,8 @@ radius `<= 1 + 1e-9` inside the domain.
     - on the asymmetric rp of section 11, with output biases (-0.9, 0.3): 29 floored solve cells, 8 relaxed cells, s2
       beyond the corner everywhere. The part-5 network clamps `a` at -1 under map2 and floors only 2 cells.
     - on sod with biases (-0.5, 0.3);
-  - `s2f=0.85` with `dose=lw` on the suite cases;
+  - `s2f` = 0.85 and 1.45 with `dose=lw` on sod, lax, toro3 and smooth (cfl 0.4 and 1); `s2f=0.75` and S2MAX on
+    every part-8 test (the corner network and `s2f=0.75` must reproduce S2MAX);
   - smooth at cfl = 1 with every dose of the part (the fastest face has `x0` within a few 1e-15 of 1).
 - **verify_prototype (check 9):**
   - `viol_joint <= 1e-14`, on the suite cases and smooth at cfl = 1 (with `band_1d`, random network 2 gave NaN there
