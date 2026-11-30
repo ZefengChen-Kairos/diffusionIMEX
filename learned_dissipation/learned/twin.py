@@ -1,4 +1,4 @@
-"""Differentiable JAX twin of the 1D learned-dissipation operator (learned/SPEC.md, sections 1-5 and 9).
+"""Differentiable JAX twin of the 1D learned-dissipation operator (learned/SPEC.md, sections 1-5, 9, 11 and 12).
 
 A float64 re-implementation of `host1d/ldo1d.hpp` (advective_flux, step, run) on the first-order IMEX host
 `host1d/upstream/1d/imex1.hpp` (DK closure), and of the test setups of `host1d/main_ldo1d.cpp`:
@@ -6,7 +6,10 @@ A float64 re-implementation of `host1d/ldo1d.hpp` (advective_flux, step, run) on
   * advective flux with the doses host, lw, lxf, const and net, the level mapping s_of_level into
     [nu^2, mu_hi] (mu_hi = 1, or the 2-Picard cap), the dispersion channel s2 (B2 term, c1 = -1/6),
     Zalesak FCT on density (one factor per face for all components);
-  * features x0..x7, the network forward (layers from netio.load / netio.init_*) and the output mapping;
+  * features x0..x7, the network forward (layers from netio.load / netio.init_*) and the output mapping: round 1's
+    (tanh into the product set) or, with Opts.map2 (SPEC section 12), the round-2 mapping on the exact joint set
+    (s2 in [-3, 1.45 (1 - x0^2)], mu on the band of bands_jax.band_capped); and the constant control on that set,
+    Opts.s2_frontier (s2f=);
   * the implicit pressure subsystem: `picard` Picard iterations, each linear system assembled with the
     imex1d::Ext index semantics (periodic wrap, transmissive clamp, coinciding indices add up) and solved by an
     exact direct solve for the correction to the current Picard iterate, p + A^{-1} (b - A p) (Opts.defect; the C++
@@ -137,6 +140,7 @@ import jax
 
 jax.config.update("jax_enable_x64", True)
 import jax.numpy as jnp  # noqa: E402
+import bands_jax as BJ  # noqa: E402  (round-2 output mapping, SPEC section 12)
 from jax import lax  # noqa: E402
 from jax.lax.linalg import tridiagonal_solve  # noqa: E402
 
@@ -245,12 +249,17 @@ class Opts:
                                   # conservative energy update every cell with E - k < 0 is relaxed with its two
                                   # neighbours toward their mass-weighted mean velocity until the released kinetic
                                   # energy pays its debt (conserving mass, momentum and energy)
+    # round-2 output mapping (SPEC section 12; ldo1d::Params map2, s2_frontier)
+    map2: bool = False            # map2=0|1: dose=net uses the round-2 mapping on the exact joint set (refused with
+                                  # the other doses)
+    s2_frontier: Any = None       # s2f=<c>: doses host|lw|lxf|const with s2 = c (1 - x0^2) on the exact set, mu
+                                  # raised to mu_min (None: off; the C++ uses NaN for off)
 
     def __post_init__(self):
         self.validate()
 
     def validate(self):
-        """Refuse what ldo1d::check_config refuses (SPEC sections 4.1 and 11); called on construction."""
+        """Refuse what ldo1d::check_config refuses (SPEC sections 4.1, 11 and 12); called on construction."""
         if self.dose not in DOSES:
             raise ValueError(f"dose {self.dose!r} not implemented in the twin (one of {DOSES})")
         if self.solver not in ("auto", "banded", "dense"):
@@ -271,6 +280,22 @@ class Opts:
             raise ValueError("no validated stability domain for this configuration (Mach guard)")
         # SPEC section 11 (the parameters are checked whether or not positivity is on; non-finite p_eps and M0 are
         # refused as well)
+        # SPEC section 12 (refused whether or not the option would act)
+        if self.map2 and int(self.picard) == 2:
+            raise ValueError("map2 needs picard = 3 (the 2-Picard cap holds for s2 in [-2, 0] only)")
+        if self.map2 and self.dose != "net":
+            raise ValueError("map2 is the output mapping of the network dose (dose='net'); the constant control on the "
+                             "exact joint set is s2_frontier")
+        if self.s2_frontier is not None:
+            c = float(self.s2_frontier)
+            if not math.isfinite(c):
+                raise ValueError(f"s2_frontier must be finite (got {self.s2_frontier!r})")
+            if self.dose == "net":
+                raise ValueError("s2_frontier is a constant control of the doses host|lw|lxf|const")
+            if self.s2_const != 0.0:
+                raise ValueError("s2_frontier and s2_const exclude each other")
+            if int(self.picard) == 2:
+                raise ValueError("s2_frontier needs picard = 3 (the 2-Picard cap holds for s2 in [-2, 0] only)")
         if self.positivity and not self.cons_energy:
             raise ValueError("positivity (pos=1) needs the conservative energy update (ce=1): the upstream reassembly "
                              "(ce=0) is not conservative (SPEC section 11)")
@@ -376,6 +401,13 @@ def parse_keys(keys):
         o["positivity"] = kv.pop("pos") != "0"
     if "prelax" in kv:
         o["pos_relax"] = kv.pop("prelax") != "0"
+    if "map2" in kv:                                  # SPEC section 12
+        o["map2"] = kv.pop("map2") != "0"
+    if "s2f" in kv:
+        v = _strtod("s2f", kv.pop("s2f"))
+        if not math.isfinite(v):
+            raise ValueError(f"s2_frontier must be finite (got s2f={v!r})")
+        o["s2_frontier"] = v
     for key, name in (("peps", "p_eps"), ("ptheta", "pos_theta"), ("pm0", "pos_M0")):
         if key in kv:
             o[name] = _strtod(key, kv.pop(key))
@@ -696,6 +728,15 @@ def features(rc, uc, pc, lam, ix):
     return jnp.stack(out + sm, axis=-1)
 
 
+S2_LO = -3.0                     # ldo1d kS2Lo (SPEC section 12)
+S2_CAP = BJ.S2_CAP_FACTOR        # ldo1d kS2CapFactor = 1.45: s2 <= 1.45 (1 - x0^2), below the upper fold
+
+
+def _exact_map(opts):
+    """True if the dose uses the round-2 mapping on the exact joint set (SPEC section 12)."""
+    return (opts.dose == "net" and opts.map2) or opts.s2_frontier is not None
+
+
 def _s2_range(x0, opts):
     if opts.picard2_cap and opts.picard == 2:
         return jnp.full_like(x0, -2.0), jnp.zeros_like(x0)
@@ -703,7 +744,8 @@ def _s2_range(x0, opts):
 
 
 def advective_flux(S, lam, eps, steps, params, dv, grid, opts, want=None):
-    """ldo1d::advective_flux with the dispersion channel and FCT (SPEC sections 1-5).
+    """ldo1d::advective_flux with the dispersion channel and FCT (SPEC sections 1-5; the round-2 mapping and the
+    constant control on the exact joint set, map2 and s2_frontier: section 12).
 
     lam = dt/dx; steps = completed steps (startup rule); dv = (a_const, s2_const); want in (None, 'stats', 'diag').
     Returns Fr, Fm, FE (length N+1, limited) and a dict of per-face quantities (empty if want is None).
@@ -739,18 +781,38 @@ def advective_flux(S, lam, eps, steps, params, dv, grid, opts, want=None):
             raise ValueError("dose 'net' needs the network parameters (params = as_params(layers))")
         check_net(params)
         z = mlp(feats, params)
-        a = jnp.tanh(z[:, 0])
-        t = jnp.tanh(z[:, 1])
-        s2 = jnp.where(t >= 0.0, t * s2_hi, -t * s2_lo)
+        if opts.map2:   # SPEC section 12: the level clamped below, s2 piecewise linear with the corner at z1 = 0
+            a = z[:, 0]
+            n = 1.0 - x0 * x0
+            sc = 0.75 * n
+            s2 = jnp.where(z[:, 1] >= 0.0, sc + n * z[:, 1], sc + (sc - S2_LO) * z[:, 1])
+            s2 = jnp.minimum(S2_CAP * n, jnp.maximum(S2_LO, s2))
+        else:
+            a = jnp.tanh(z[:, 0])
+            t = jnp.tanh(z[:, 1])
+            s2 = jnp.where(t >= 0.0, t * s2_hi, -t * s2_lo)
     else:
         a = {"host": zero, "lw": zero - 1.0, "lxf": zero + 1.0, "const": zero + a_const}[opts.dose]
         s2 = jnp.minimum(jnp.maximum(s2_const, s2_lo), s2_hi)
+        if opts.s2_frontier is not None:   # SPEC section 12: the constant control on the exact set
+            n = 1.0 - x0 * x0
+            s2 = jnp.minimum(S2_CAP * n, jnp.maximum(S2_LO, float(opts.s2_frontier) * n))
     a = jnp.minimum(1.0, jnp.maximum(-1.0, a))     # the level used (s_of_level clamps the same way): dump, sum_a
     in_startup = steps < opts.startup
     a = jnp.where(in_startup, 0.0, a)
     s2 = jnp.where(in_startup, 0.0, s2)
 
-    s_eff = s_of_level(a, smax, lam, mu_hi)
+    if _exact_map(opts):   # SPEC section 12: mu on the exact band [mu_min(x0, s2), min(mu_upper, mu_max(x0, s2))]
+        lo, hi = BJ.band_capped(x0, s2)
+        mu_top = jnp.minimum(mu_hi, hi)
+        mu_mid = jnp.minimum(mu_top, jnp.maximum(lo, x0))
+        if opts.dose == "net":
+            mu = jnp.where(a <= 0.0, lo + (a + 1.0) * (mu_mid - lo), mu_mid + a * (mu_top - mu_mid))
+        else:
+            mu = jnp.minimum(mu_top, jnp.maximum(lo, lam * s_of_level(a, smax, lam, mu_hi)))
+        s_eff = jnp.where(in_startup, s_of_level(a, smax, lam, mu_hi), mu / lam)
+    else:
+        s_eff = s_of_level(a, smax, lam, mu_hi)
     s_low = jnp.maximum(s_eff, smax)
     Fr = 0.5 * (qL + qR) - 0.5 * s_low * (rR - rL)
     Fm = 0.5 * (qL * uL + qR * uR) - 0.5 * s_low * (qR - qL)
@@ -1299,6 +1361,9 @@ def _stats_update(st, info, opts, N):
     below = info["below"]
     s2_eff = info["s2_eff"]
     lo, hi, ok = _band_closed(info["x0"], s2_eff)
+    if _exact_map(opts):   # SPEC section 12: s2_eff in [-3, 1.45 (1 - x0^2)], beyond the closed form (diagnostic only)
+        lo, hi = (lax.stop_gradient(v) for v in BJ.band_capped(info["x0"], s2_eff))
+        ok = jnp.isfinite(lo) & jnp.isfinite(hi)
     vj = jnp.maximum(jnp.maximum(lo - mu_eff, mu_eff - jnp.minimum(hi, info["mu_up"])), 0.0)
     if opts.picard2_cap and opts.picard == 2:     # the 2-Picard cap holds for s2 in [-2, 0] only
         vj = jnp.maximum(vj, jnp.maximum(s2_eff, -2.0 - s2_eff))

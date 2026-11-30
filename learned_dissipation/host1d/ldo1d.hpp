@@ -89,7 +89,46 @@ struct Params {
     double pos_M0 = 1e6 / (GAMMA - 1.0);  // baseline steep slope M0 > 1/(gamma - 1)
     int pos_newton = 50;                  // max semi-smooth Newton iterations per pressure solve
     bool pos_relax = false;               // floor relaxation of cells with negative internal energy (needs positivity)
+    // output mapping on the exact joint set (learned/SPEC.md, section 12)
+    bool map2 = false;                    // dose=net: the round-2 mapping (corner interior, frontier mu_min(x0, s2))
+    double s2_frontier = std::numeric_limits<double>::quiet_NaN();   // doses host|lw|lxf|const: s2 = c (1 - x0^2)
+                                          // on the exact set, mu raised to mu_min(x0, s2) (NaN: off)
 };
+
+// Round-2 output mapping (learned/SPEC.md, section 12): s2 in [kS2Lo, kS2CapFactor (1 - x0^2)]. The cap lies below the
+// upper fold of the exact joint set for every x0 in [0, 1) (s2_max_1d(x0) / (1 - x0^2) decreases from infinity to 1.5),
+// so the exact band is never empty and contains mu = x0. band_capped computes it without the fold.
+constexpr double kS2CapFactor = 1.45;
+constexpr double kS2Lo = -3.0;
+
+// The exact band [mu_min(nu, s2), mu_max(nu, s2)] on the s2 range of the round-2 mapping, nu in [0, 1] and s2 in
+// [kS2Lo, kS2CapFactor (1 - nu^2)] (section 12; the twin's bands_jax.band_capped: the same closed forms and brackets).
+// There mu = nu is admissible, so the lower edge is bracketed by [nu^2, nu] and the upper one by [nu, 1] and the upper
+// fold is not evaluated. bands1::band_1d tests s2 against the fold s2_max_1d(nu), which vanishes like 3 (1 - nu) as nu
+// -> 1, as does the cap (2.9 (1 - nu)), and loses its relative accuracy once 1 - nu nears the round-off of nu: for nu
+// within 3.3e-15 of 1, as at the fastest face of a cfl = 1 run, it declared the band empty below the cap (the network
+// dose then gave NaN, s2f gave mu = mu_upper). band_capped is not empty there; it equals band_1d bit for bit wherever
+// 1 - nu >= 1e-14 (3.8e6 sampled points) and differs from it by at most 1.6e-15 closer to 1. Not empty (ok = false)
+// only for nu > 1, NaN or a non-finite s2, as band_1d.
+inline ldo::bands1::Band band_capped(double nu, double s2) {
+    namespace B = ldo::bands1;
+    nu = std::fabs(nu);
+    if (!(nu <= 1.0) || !std::isfinite(s2)) return {B::kNaN, B::kNaN, false};
+    if (nu == 0.0) return {0.0, 1.0, true};
+    const double n2 = nu * nu;
+    const bool lw = (s2 >= B::s2_lw_min(nu) && s2 <= B::s2_lw_max(nu));
+    const bool lf = (s2 >= B::s2_lf_min(nu) && s2 <= B::s2_lf_max(nu));
+    auto F = [&](double m, double& v, double& d) {
+        double Sst = 0.0;
+        B::psi_1d(m, nu, s2, v, Sst);
+        d = 2.0 * Sst * m - 1.0;
+    };
+    return {lw ? n2 : B::detail::convex_edge(F, n2, nu), lf ? 1.0 : B::detail::convex_edge(F, 1.0, nu), true};
+}
+
+// True if the dose uses the round-2 mapping on the exact joint set (section 12; the twin's _exact_map): the network
+// dose with map2, or the constant control s2f.
+inline bool exact_map(const Params& P) { return (P.dose == Dose::net && P.map2) || !std::isnan(P.s2_frontier); }
 
 // Upper edge of the admissible band for the coupled step: 1, or the 2-Picard cap (derived for ce=0, s2 in [-2, 0],
 // local Mach numbers M <= 1).
@@ -146,7 +185,8 @@ inline bool guard_on(const Params& P) { return P.mach_guard < 0 ? P.cons_energy 
 // off-diagonal entries of T sign-indefinite, so Theorem 1 does not hold); the floor relaxation without positivity; and
 // positivity parameters outside their range (p_eps not finite or <= 0, theta outside (0, 1), M0 not finite or
 // <= 1/(gamma - 1), pos_newton < 1; refused also with positivity off, as listed in learned/SPEC.md, section 11; NaN is
-// refused).
+// refused); and, for the round-2 mapping (section 12), map2 or s2f with picard = 2 or the MK closure, map2 with a dose
+// other than net, s2f with the doses net and ev or together with s2, and a non-finite s2f.
 inline void check_config(const Params& P) {
     const imex1d::Params& H = P.host;
     if (H.picard < 1) throw std::invalid_argument("ldo1d: picard must be >= 1");
@@ -163,6 +203,20 @@ inline void check_config(const Params& P) {
     if (P.positivity && H.closure == Closure::mk)
         throw std::invalid_argument("ldo1d: pressure positivity (pos=1) needs the DK closure: the MK terms make the "
                                     "off-diagonal entries of T sign-indefinite, so Theorem 1 does not hold");
+    if (P.map2 && H.picard == 2)
+        throw std::invalid_argument("ldo1d: map2 needs picard = 3 (the 2-Picard cap holds for s2 in [-2, 0] only)");
+    const bool s2f_on = !std::isnan(P.s2_frontier);
+    if (s2f_on && !std::isfinite(P.s2_frontier)) throw std::invalid_argument("ldo1d: s2f must be finite");
+    if (s2f_on && (P.dose == Dose::net || P.dose == Dose::ev))
+        throw std::invalid_argument("ldo1d: s2f is a constant control of the doses host|lw|lxf|const");
+    if (s2f_on && P.s2_const != 0.0) throw std::invalid_argument("ldo1d: s2f and s2 exclude each other");
+    if (s2f_on && H.picard == 2)
+        throw std::invalid_argument("ldo1d: s2f needs picard = 3 (the 2-Picard cap holds for s2 in [-2, 0] only)");
+    if ((P.map2 || s2f_on) && H.closure == Closure::mk)
+        throw std::invalid_argument("ldo1d: map2 and s2f need the DK closure");
+    if (P.map2 && P.dose != Dose::net)
+        throw std::invalid_argument("ldo1d: map2 is the output mapping of the network dose (dose=net); the constant "
+                                    "control on the exact joint set is s2f");
     if (P.pos_relax && !P.positivity)
         throw std::invalid_argument("ldo1d: the floor relaxation (prelax=1) needs pressure positivity (pos=1)");
     if (!(P.p_eps > 0.0 && std::isfinite(P.p_eps)))
@@ -183,8 +237,9 @@ struct Stats {
     double max_relres = 0.0;               // worst final relative residual of a pressure solve
     double sum_s2 = 0.0;                   // sum of s2_eff = alpha s2 over faces
     double sum_s2w = 0.0, sum_absA = 0.0;  // sum of |A_rho| s2_eff and of |A_rho| (mean s2_eff, header slot 18)
-    double viol_joint = 0.0;               // max violation of the explicit joint set: band_1d(x0, s2_eff), capped at
-                                           // mu_upper, and the 2-Picard s2 range [-2, 0] (not a stability certificate)
+    double viol_joint = 0.0;               // max violation of the explicit joint set: band_1d(x0, s2_eff) (band_capped
+                                           // under section 12), capped at mu_upper, and the 2-Picard s2 range [-2, 0]
+                                           // (not a stability certificate)
     long dom_faces = 0;                    // faces with nu > nu_limit(M_f) + 1e-12 (validated domain; 0 if !ok)
     double dom_excess = 0.0;               // max over faces of nu - nu_limit(M_f) (0 if every face is inside)
     double max_mach = 0.0;                 // largest face Mach number M_f = max(M_L, M_R)
@@ -249,11 +304,13 @@ inline void face_features(const Ext& rc, const Ext& uc, const Ext& pc, int f, do
 }
 
 // Violation of the explicit joint admissible set at one face: max(lo - mu_eff, mu_eff - min(hi, mu_upper), 0) with
-// [lo, hi] = bands1::band_1d(min(nu, 1), s2_eff), and with the 2-Picard cap also max(s2_eff, -2 - s2_eff) (the cap
-// holds for s2 in [-2, 0] only); infinity if the band is empty or mu_eff is NaN. Membership in this set is necessary,
-// not sufficient, for stability: the coupled step also needs nu inside the validated domain (Stats::dom_faces).
+// [lo, hi] = bands1::band_1d(min(nu, 1), s2_eff) (band_capped under the round-2 mapping, whose s2_eff = alpha s2 stays in
+// its range), and with the 2-Picard cap also max(s2_eff, -2 - s2_eff) (the cap holds for s2 in [-2, 0] only); infinity
+// if the band is empty or mu_eff is NaN. Membership in this set is necessary, not sufficient, for stability: the
+// coupled step also needs nu inside the validated domain (Stats::dom_faces).
 inline double joint_violation(const Params& P, double nu, double mu_eff, double s2_eff) {
-    const ldo::bands1::Band b = ldo::bands1::band_1d(std::min(nu, 1.0), s2_eff);
+    const double x0 = std::min(nu, 1.0);
+    const ldo::bands1::Band b = exact_map(P) ? band_capped(x0, s2_eff) : ldo::bands1::band_1d(x0, s2_eff);
     if (!b.ok || std::isnan(mu_eff)) return std::numeric_limits<double>::infinity();
     double v = std::max({b.lo - mu_eff, mu_eff - std::min(b.hi, mu_upper(P, nu)), 0.0});
     if (P.picard2_cap && P.host.picard == 2) v = std::max({v, s2_eff, -2.0 - s2_eff});
@@ -393,7 +450,7 @@ inline void advective_flux(const State& S, const Params& P, double dt, Ctx& cx,
     // per-cell primitive values (learned/SPEC.md, section 1) and advective fluxes g = (q, q u, k u), only where they
     // are used: the features (Dose::net, dump) and the dispersion term (s2 != 0 after the startup steps)
     const bool feats = use_net || cx.want_dump;
-    const bool disp = !startup && (use_net || P.s2_const != 0.0);
+    const bool disp = !startup && (use_net || P.s2_const != 0.0 || !std::isnan(P.s2_frontier));
     Vec rc, uc, pc, gm, ge;
     if (feats || disp) {
         rc.resize(N); uc.resize(N); pc.resize(N); gm.resize(N); ge.resize(N);
@@ -458,9 +515,16 @@ inline void advective_flux(const State& S, const Params& P, double dt, Ctx& cx,
                 case Dose::net: {
                     double z[2];
                     P.net->eval(x, z);
-                    a = std::tanh(z[0]);
-                    const double t = std::tanh(z[1]);
-                    s2 = (t >= 0.0) ? t * s2_hi : -t * s2_lo;
+                    if (P.map2) {   // section 12: hard clamp of the level (below), the corner at z1 = 0
+                        a = z[0];
+                        const double n = 1.0 - x[0] * x[0], sc = 0.75 * n, cap = kS2CapFactor * n;
+                        s2 = (z[1] >= 0.0) ? sc + n * z[1] : sc + (sc - kS2Lo) * z[1];
+                        s2 = std::min(cap, std::max(kS2Lo, s2));
+                    } else {
+                        a = std::tanh(z[0]);
+                        const double t = std::tanh(z[1]);
+                        s2 = (t >= 0.0) ? t * s2_hi : -t * s2_lo;
+                    }
                     break;
                 }
                 case Dose::ev: {
@@ -479,11 +543,28 @@ inline void advective_flux(const State& S, const Params& P, double dt, Ctx& cx,
             // constant s2 of the other doses; s2_const = 0 leaves s2 = 0 whatever the state (also NaN: the clamp
             // would return NaN there), so the operator without the dispersion term is reproduced exactly
             if (!use_net && P.s2_const != 0.0) s2 = std::min(s2_hi, std::max(s2_lo, P.s2_const));
+            if (!std::isnan(P.s2_frontier)) {   // section 12: the constant control on the exact set
+                const double n = 1.0 - x[0] * x[0];
+                s2 = std::min(kS2CapFactor * n, std::max(kS2Lo, P.s2_frontier * n));
+            }
             // the level actually used (s_of_level clamps it the same way, so no result changes): the dump and
             // Stats::sum_a record it, also for dose=const with |a| > 1
             a = std::min(1.0, std::max(-1.0, a));
         }
-        const double s_eff = s_of_level(a, smax, lam, mu_hi);
+        // round-2 mapping (section 12): mu on the exact band [mu_min(x0, s2), min(mu_upper, mu_max(x0, s2))]
+        double s_eff;
+        if (!startup && exact_map(P)) {
+            const double x0 = x[0];
+            const ldo::bands1::Band bd = band_capped(x0, s2);
+            const double mu_lo = bd.lo, mu_top = std::min(mu_hi, bd.hi);
+            const double mu_mid = std::min(mu_top, std::max(mu_lo, x0));
+            double mu;
+            if (use_net) mu = (a <= 0.0) ? mu_lo + (a + 1.0) * (mu_mid - mu_lo) : mu_mid + a * (mu_top - mu_mid);
+            else mu = std::min(mu_top, std::max(mu_lo, lam * s_of_level(a, smax, lam, mu_hi)));
+            s_eff = mu / lam;
+        } else {
+            s_eff = s_of_level(a, smax, lam, mu_hi);
+        }
         const double s_low = std::max(s_eff, smax);   // monotone low-order speed (>= host)
 
         // low-order flux: identical expression to the upstream host when s_low == smax

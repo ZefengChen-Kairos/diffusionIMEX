@@ -151,8 +151,9 @@ so `(mu_eff, s2_eff)` is admissible.
 
 `Stats` gains `sum_s2` (sum of `s2_eff` over faces), `sum_absA` and `sum_s2w` (sums of `|A_rho|` and of
 `|A_rho| s2_eff` over faces, `A_rho` the anti-diffusive density flux before limiting) and `viol_joint` (max over faces
-of `max(lo - mu_eff, mu_eff - min(hi, mu_upper), 0)`, with `[lo, hi] = bands1::band_1d(x0, s2_eff)`, and with the
-2-Picard cap also `max(s2_eff, -2 - s2_eff)`; infinity if not ok). `main_ldo1d` writes the `|A_rho|`-weighted mean
+of `max(lo - mu_eff, mu_eff - min(hi, mu_upper), 0)`, with `[lo, hi] = bands1::band_1d(x0, s2_eff)`
+(`ldo1d::band_capped` under the round-2 mapping, section 12), and with the 2-Picard cap also
+`max(s2_eff, -2 - s2_eff)`; infinity if not ok). `main_ldo1d` writes the `|A_rho|`-weighted mean
 `sum_s2w / sum_absA` (0 if `sum_absA = 0`) and `viol_joint` into header slots 18 and 19. The weighting removes faces
 whose anti-diffusive flux is at round-off level, where alpha (hence `s2_eff`) is arbitrary: their plain mean differed
 by up to 0.08 between the C++ and the twin on runs whose states agree to 1e-6. Slot 11 (limited fraction) keeps its
@@ -260,6 +261,9 @@ Text: line 1 `LDONET v1`; line 2 the number of layers `L`; for each layer a line
   an FMA-contracted round-off difference flips the FCT factor between 0 and 1 and changes q by 4% (op by op: 2e-16).
 * Per-face dump of the last step (features, `a`, `s2`, `alpha`, `mu_eff`, `s2_eff`, `nu`), the twin's computed from the
   C++ state before that step: target `<= 1e-10`.
+  - Exemption: `alpha`, `mu_eff` and `s2_eff` are not compared at a face whose C++ anti-diffusive flux is subnormal, nor
+    at its two neighbours. g++ keeps such a flux and the FCT limits it, while XLA flushes it to zero and skips the face
+    (section 9). The state is the same either way.
 * Cases: every dose (host, lw, lxf, const a = -0.5 with s2 = 0.5, const a = 0.3 with s2 = -1.5, net with two random
   networks from `netio.init_random`) on sod; lw and net on toro3, rpcontact, contact1e5, dblrare, smooth (cfl 0.95 and
   0.4), colliding (N = 400) and blast; two constant networks at corners of the (a, s2) product set (a = -1 with
@@ -616,3 +620,156 @@ the symmetry plane, with and without positivity.
 - `x0` (0.5), `T` (0.2), `bc=transmissive|periodic` (transmissive);
 - with periodic boundaries the jump at `x0` is joined by a second one at x = 0;
 - eps = 1, cfl 0.4 as the other Riemann tests.
+
+## 12. Output mapping on the exact joint set (round 2)
+
+Round 1 mapped the network outputs onto the product set `[nu^2, mu_hi] x [-3, s2_hi]`, `s2_hi = 3/4 (1 - nu^2)`,
+through `tanh`. That has two consequences:
+- **The corner is out of reach.** The corner `(nu^2, s2_hi)` was reached only asymptotically: R1 sat at
+  `s2 = 0.99 s2_hi`, and R2 needed `z1 ~ 6`.
+- **Larger dispersion coefficients are excluded.** The exact joint set admits larger dispersion coefficients. They
+  cancel more of Lax-Wendroff's phase error, at the price of the least extra dissipation `mu_min(nu, s2) - nu^2`
+  (`ROUND1.md`, "Linear headroom").
+
+With constant doses on the frontier, `s2 = c (1 - nu^2)` with `mu = mu_min(nu, s2)`, the best `c` depends on the
+problem and the resolution. The sweep below ran on the round-1 host, with `c` on the grid
+{0.75, 0.85, 0.95, 1, 1.1, 1.25}, over the 17 suite cases other than CollidingPulses, Blast and the contacts at
+p = 1e3 and 1e5:
+
+| problem | best c | L1(rho) / S2MAX at that c |
+|---|---|---|
+| Lax, Toro3, Toro4 | 1.1-1.25 | 0.88-0.90 |
+| contact | 0.95-1.0 | 0.91 |
+| smooth, cfl 0.4, N = 100 / 200 / 400 | 0.85-0.95 | 0.78 / 0.83 / 0.92 |
+| smooth, cfl 0.95 | 0.75 (the corner) | 1.00 |
+| CollidingStreams, TwoRare | 0.75 (the corner) | 1.00 |
+
+"Best c" is the best grid value. For Lax, Toro3 and Toro4 it lies at the top of the grid, so larger values (up to the
+cap 1.45) are not ruled out. The best single constant on the grid, `c = 0.85`, gives 0.968 of S2MAX (geometric mean of
+L1(rho)) on those 17 cases, and 0.968 on all 21 suite cases on the round-2 host (`evaluate.py`, LW+s2f0.85). A
+per-face choice is what the network is for.
+
+### Mapping
+
+Key `map2=1`: C++ `Params::map2`, twin `Opts.map2`. The default is 0, the round-1 mapping. It applies to `dose=net`.
+
+Refused (`check_config`, `Opts.validate`):
+- `picard=2`;
+- `closure=mk`;
+- any dose other than `net`: map2 is the network's mapping, and the constant control on the exact set is `s2f`.
+
+Per face, with `x0 = min(nu, 1)` (feature `x[0]`) and `n = 1 - x0^2`:
+
+- **s2 range.**
+  - `s2_lo = -3`, the corner `s2_c = 0.75 n`, and the cap `s2_cap = c_cap n` with `c_cap = 1.45` (`kS2CapFactor`).
+  - The cap lies below the upper fold for every `x0`: `s2_max_1d(x0) / n` decreases from infinity at `x0 = 0` to
+    1.5 at `x0 -> 1`. So the exact band is never empty, contains `mu = x0`, and stays away from the fold, where it
+    collapses to a point and `mu_min` is not differentiable.
+  - In floating point the fold test is ill-conditioned near `x0 = 1`, where `s2_max_1d(x0)` and the cap both vanish
+    like `1 - x0`. `bands1::band_1d` declared the band empty below the cap for `x0` within 3.3e-15 of 1: 83 of the last
+    2e6 doubles below 1 at `s2 = 1.45 n`, 32 at `1.4 n`. Such a face is the fastest face of a cfl = 1 run; the network
+    dose then gave NaN and `s2f` gave `mu = mu_upper`. So neither implementation evaluates the fold (next item).
+- **s2.** The corner is interior and reached at `z1 = 0`, with an O(1) slope on both sides:
+  - `z1 >= 0`: `s2 = clamp(s2_c + n z1, s2_lo, s2_cap)`;
+  - `z1 < 0`: `s2 = clamp(s2_c + (s2_c - s2_lo) z1, s2_lo, s2_cap)`.
+- **Level.** `a = clamp(z0, -1, 1)`, a hard clamp, so the frontier `a = -1` is reached exactly.
+- **mu.** `[lo, hi] = ldo1d::band_capped(x0, s2)`; the twin's `bands_jax.band_capped` uses the same algorithm:
+  - closed forms in the Lax-Wendroff and Lax-Friedrichs ranges (as `band_1d`);
+  - elsewhere, the edge of `{Psi <= 0}` bracketed by `[x0^2, x0]` (lower) and `[x0, 1]` (upper), which is never empty;
+  - in C++ it equals `band_1d` bit for bit wherever `1 - x0 >= 1e-14` (3.8e6 sampled points), and differs from it by
+    at most 1.6e-15 closer to 1. The twin's agrees with it to 2e-15 there (1e5 points with `1 - x0` in
+    [1e-16, 1e-13]).
+
+  The mapping from the band:
+  - `mu_lo = lo`, which equals `x0^2` for `s2 <= s2_c`;
+  - `mu_top = min(mu_upper(P, nu), hi)`;
+  - `mu_mid = clamp(x0, mu_lo, mu_top)`, the host level kept inside the band;
+  - `a <= 0`: `mu = mu_lo + (a + 1)(mu_mid - mu_lo)`;
+  - `a > 0`: `mu = mu_mid + a (mu_top - mu_mid)`;
+  - and `s_eff = mu / lam`.
+
+  For `s2 <= s2_c` this equals round 1's `s_of_level` in exact arithmetic (`mu_lo = nu^2`, `mu_mid = nu`,
+  `mu_top = mu_upper`). It is not bit-identical, since `mu / lam` rounds differently.
+- **Startup steps.** The host dose, as before (`a = 0`, `s2 = 0`, `s_eff = s_of_level(0) = smax`).
+- **Initialisation.** `netio.init_lw` with output biases `(-1, 0)`: S2MAX up to the output weights. With zero output
+  weights (`train.py --round 2`) it is S2MAX to round-off per step.
+  - With converged pressure solves (`gtol = 1e-14`) the final states agree to 6e-14 on sod and smooth.
+  - At the default `gtol`, a 1-ulp difference grows with the pressure-solve error on smooth (3e-12). Where an FCT
+    decision at round-off flips, the difference becomes visible: dblrare 6.9e-3 (one flip at the symmetry plane,
+    7.8e-15 with `fct=0`), rptworare 2e-6.
+
+**Constant control.** Key `s2f=<c>`: C++ `Params::s2_frontier`, twin `Opts.s2_frontier`, NaN (off) by default. It
+applies to the doses `host`, `lw`, `lxf` and `const`:
+- `s2 = clamp(c n, s2_lo, s2_cap)`;
+- `mu = clamp(lam s_of_level(a), mu_lo, mu_top)`: the dose's round-1 level, raised to the frontier where it lies below
+  it.
+
+For example, `dose=lw s2f=0.85` is the best single constant above, and `dose=lw s2f=0.75` is S2MAX to round-off.
+
+Refused:
+- with `dose=net` or `dose=ev`;
+- with `s2=` (`s2_const != 0`);
+- non-finite values (NaN is `Params::s2_frontier`'s "off" value, so `main_ldo1d` refuses `s2f=nan` in its key
+  parser);
+- with `picard=2` or `closure=mk`.
+
+### Why it stays admissible
+
+`(mu, s2)` lies in the exact joint set `A(nu)` by construction. FCT and the low-order flux are unchanged:
+- `s_low = max(s_eff, smax)`;
+- the anti-diffusive part `ds Delta U - (1/6) s2 B2` is limited with one factor per face.
+
+So the effective pair is a convex combination of `(lam s_low, 0)` and `(mu, s2)`. Both lie in `A(nu)`, and `A(nu)` is
+convex (`bands/FIRST_ORDER.md`).
+
+`viol_joint` keeps checking it, with `band_capped` in both implementations under the round-2 mapping:
+`s2_eff = alpha s2` stays in the mapped range.
+
+### Coupled-step stability and the Mach guard
+
+The coupled step is linearly stable on the extended set inside the round-1 validated domain (`nu <= nu_limit(M)`).
+This was checked with the model of `verify_prototype.coupled_matrix` (`picard=3`, `ce=1`):
+- `nu` in {0.05 ... 0.99}, `M` in {1e-3 ... 20}, `phi` on 541 points;
+- both band edges `mu_min` and `mu_max` at 10 values of `s2` from `s2_c` to `2 n`;
+- result: max spectral radius - 1 <= 1.4e-13, against <= 1.4e-12 at the round-1 corner.
+
+So the Mach guard is unchanged. `verify_prototype` adds the C++ one-step Fourier matrix at frontier points: spectral
+radius `<= 1 + 1e-9` inside the domain.
+
+### Twin
+
+`learned/bands_jax.py`, `band_capped(x0, s2)`:
+- **Bracketing.** On the mapped range `s2 <= 1.45 (1 - x0^2)`, `mu = x0` is admissible: checked on a grid of `x0` and
+  `s2 / n` in [0.75, 1.45], where `x0` lies inside the band. So `x0` brackets both edges, `[x0^2, x0]` and `[x0, 1]`,
+  and the fold is not needed.
+- **Edges.** The closed forms apply in the Lax-Wendroff and Lax-Friedrichs ranges. Elsewhere 64 bisection steps run
+  under `stop_gradient`, followed by one differentiable Newton step on `Psi`, which gives the exact implicit
+  derivative.
+- **Accuracy.** Values agree with the C++ `band_1d` to 6.7e-16 on that range (5250 table points), and with
+  `ldo1d::band_capped` to 2e-15 for `x0` within 1e-13 of 1, where the band is that narrow. Against a 40-digit
+  reference, the derivatives of the edge solver are accurate to 1.3e-10 (`s2`) and 1.6e-11 (`x0`); float64 central
+  differences resolve only 1.3e-7 and 1.3e-6 near `x0 = 1`.
+- **Gradients.** They are finite also on the masked branches where the closed form applies. `psi` takes its
+  discriminant's square root with a NaN-free derivative.
+
+`mu_min_1d`, `mu_max_1d` and `s2_max_1d` (with the fold) remain for general use.
+
+### Tests
+
+- **Golden test (part 8).** `map2=1` with a random network (`init_random(seed=1)`), and `init_lw` biases `(-1, 0)` with
+  zero output weights (S2MAX):
+  - teacher forcing against the C++, for the round-1 cases and the positivity cases;
+  - the gradient check of part 5 with `map2=1`:
+    - on the asymmetric rp of section 11, with output biases (-0.9, 0.3): 29 floored solve cells, 8 relaxed cells, s2
+      beyond the corner everywhere. The part-5 network clamps `a` at -1 under map2 and floors only 2 cells.
+    - on sod with biases (-0.5, 0.3);
+  - `s2f=0.85` with `dose=lw` on the suite cases;
+  - smooth at cfl = 1 with every dose of the part (the fastest face has `x0` within a few 1e-15 of 1).
+- **verify_prototype (check 9):**
+  - `viol_joint <= 1e-14`, on the suite cases and smooth at cfl = 1 (with `band_1d`, random network 2 gave NaN there
+    and `s2f = 1.4, 1.45` gave `viol_joint = inf`);
+  - FCT bounds;
+  - S2MAX reproduced by the corner network and by `s2f=0.75`, to 1e-12 on sod and smooth with converged pressure
+    solves (other cases reported);
+  - the C++ Fourier matrix at frontier points (`dose=lw s2f=c`, `c` in {1, 1.45}) inside the validated domain;
+  - the refusals.

@@ -11,6 +11,13 @@
 //                       [s2_lo, s2_hi] ([-3, 0.75 (1 - min(nu,1)^2)], or [-2, 0] with picard=2 and p2cap=1);
 //                       default 0 (no dispersion term, the results of the operator without the channel bit for bit);
 //                       ignored for dose=net
+//       map2=0|1        round-2 output mapping of dose=net on the exact joint set (learned/SPEC.md, section 12): level
+//                       a = clamp(z0, -1, 1), s2 piecewise linear in z1 with the corner 0.75 (1 - x0^2) at z1 = 0 and the
+//                       range [-3, 1.45 (1 - x0^2)], mu on the exact band [mu_min(x0, s2), mu_max(x0, s2)]; default 0;
+//                       refused with a dose other than net, with picard=2 and with closure=mk
+//       s2f=<c>         constant control on the exact set for the doses host|lw|lxf|const: s2 = c (1 - x0^2) clamped to
+//                       [-3, 1.45 (1 - x0^2)], mu raised to mu_min(x0, s2) where the dose lies below it (dose=lw s2f=0.75 is
+//                       S2MAX); refused with dose=net|ev, with s2=, with picard=2 and with closure=mk
 //       dump=<file>     per-face records of the last step: N+1 records of 15 doubles (raw native float64, no header),
 //                       f, x0..x7, a, s2, alpha, mu_eff, s2_eff, nu  (a = s2 = 0 if the last step is a startup step)
 // keys of the golden test (method ldo; learned/golden_test.py), none of them changes a result:
@@ -28,7 +35,8 @@
 // pressure positivity, round 2 (method ldo; learned/SPEC.md, section 11; the round-2 host is ce=1 jacobi=1 warm=1
 // picard=3 pos=1 prelax=1):
 //       pos=0|1         pressure floor built into the pressure solve (steep-slope modified internal-energy relation,
-//                       semi-smooth Newton) and the final pressure V_mod^{-1}(E - k); no clip, E never modified. Default 0
+//                       semi-smooth Newton) and the final pressure V_mod^{-1}(E - k); no clip, and the method itself
+//                       never modifies E (prelax=1 redistributes it, conservatively, within triples of cells). Default 0
 //                       (round 1); where no cell is floored the results are the round-1 ones bit for bit.
 //       peps=<p_eps>    pressure floor (default 1e-7)        ptheta=<theta>   target floor theta p_eps (default 0.9)
 //       pm0=<M0>        baseline steep slope (default 1e6/(gamma-1))      pnewton=<n>   max Newton iterations (default 50)
@@ -98,7 +106,7 @@ int main(int argc, char** argv)
     static const std::set<std::string> known = {
         "M", "T", "a", "amp", "bc", "ce", "cev", "cfl", "closure", "dose", "dump", "evmax", "fct", "gmaxit",
         "grestart", "gtol", "jacobi", "k", "mguard", "out", "p2cap", "pL", "pR", "peps", "picard", "pm0", "pnewton",
-        "pos", "prelax", "ptheta", "rL", "rR", "s2", "startup", "trace", "u0", "uL", "uR", "var", "warm", "weights",
+        "map2", "pos", "prelax", "ptheta", "s2f", "rL", "rR", "s2", "startup", "trace", "u0", "uL", "uR", "var", "warm", "weights",
         "x0"};
     for (const auto& kvp : kv)
         if (!known.count(kvp.first)) { std::fprintf(stderr, "unknown key %s\n", kvp.first.c_str()); return 2; }
@@ -301,6 +309,12 @@ int main(int argc, char** argv)
             else P.s2_const = s2;
         }
         if (kv.count("mguard")) P.mach_guard = get("mguard", "0") != "0" ? 1 : 0;
+        // round-2 output mapping (learned/SPEC.md, section 12)
+        P.map2 = get("map2", "0") != "0";
+        if (kv.count("s2f")) {   // NaN is Params' "off" value, so check_config cannot refuse s2f=nan: refused here
+            if (!num("s2f", 0.0, P.s2_frontier)) return 2;
+            if (std::isnan(P.s2_frontier)) { std::fprintf(stderr, "ldo1d: s2f must be finite\n"); return 2; }
+        }
         // pressure positivity (learned/SPEC.md, section 11)
         P.positivity = get("pos", "0") != "0";
         P.pos_relax = get("prelax", "0") != "0";
@@ -313,7 +327,7 @@ int main(int argc, char** argv)
             return 2;
         }
         P.pos_newton = (int)pnewton;
-        try {   // refused configurations (learned/SPEC.md, sections 4, 8 and 11)
+        try {   // refused configurations (learned/SPEC.md, sections 4, 8, 11 and 12)
             ldo1d::check_config(P);
             if (!(P.host.cfl > 0.0 && P.host.cfl <= 1.0))
                 throw std::invalid_argument("ldo1d: cfl must be in (0, 1] (the band [nu^2, 1] is empty for nu > 1)");

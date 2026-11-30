@@ -1,6 +1,6 @@
 """Regression checks for the 1D learned-dissipation-operator prototype.
 
-    python learned_dissipation/experiments/verify_prototype.py      # about 3.5 min
+    python learned_dissipation/experiments/verify_prototype.py      # about 11 min (check 9: about 2.5 min)
 
 1. The LDO path with the host dose (no host fix) is bit-identical to the upstream host; so is it with the new keys
    s2=0 and dump= (no dispersion term; writing the dump changes nothing).
@@ -53,6 +53,29 @@
       rho = 1, p = 0.1, u = +-5 at cfl 0.1 with LW-FCT (N = 200, T = 0.2) completes and conserves mass, momentum and
       energy to 1e-13; the LeBlanc tube (rho 1 | 1e-3, p 0.04 | 4e-11, x0 = 0.25, T = 0.9; N = 400, cfl 0.9, host dose)
       has L1(rho) <= 6e-3 against the exact solution (pos=0 and FIX2_PAPER reported); relaxed cells > 0 in each.
+9. Output mapping on the exact joint set, round 2 (learned/SPEC.md, section 12; C++ only, round-2 host run_suite.FIX2):
+   a. map2=1 with the random networks of 6b (seeds 1 and 2), and dose=lw s2f=c for c in {0.85, 1, 1.25, 1.45, 3}, on the
+      cases of run_suite (the 10 Riemann problems at N = 400, smooth at N = 100 with cfl 0.4 and 0.95) and smooth at
+      cfl = 1 (x0 within a few 1e-15 of 1 at the fastest face, where bands1::band_1d declared the band empty below the
+      cap: NaN with seed 2, viol_joint = inf with s2f = 1.4, 1.45; ldo1d::band_capped is not empty): viol_joint <
+      1e-14, band [nu^2, 1] < 1e-14, FCT bounds < 1e-12, finite state, no face outside the validated domain; s2f=3 is
+      clamped to the cap 1.45 (1 - x0^2), so its output files are those of s2f=1.45 byte for byte;
+   b. S2MAX (dose=lw s2=0.75) reproduced by dose=lw s2f=0.75 and by the corner network (map2=1, netio.init_lw with zero
+      output weights and output biases (-1, 0)): on sod and smooth the final states agree to 1e-12 relative (max over
+      rho, u, p of max |diff| / max |S2MAX|) with the same number of steps, on converged pressure solves (gtol 1e-14; at
+      the default gtol the solver error lets the round-off difference grow to 3e-12 on smooth); the default-gtol
+      differences on all 13 cases are reported (elsewhere FCT decisions at round-off can flip, e.g. on dblrare at the
+      symmetry plane);
+   c. frontier points, dose=lw s2f=c for c in {1, 1.45}, M in {0.1, 1, 5}, nu in {1, 0.9, 0.6, 0.3} x nu_limit(M) (at
+      most 0.9999): the C++ pair (the dump of one step of the uniform state) has s2 = c (1 - x0^2) clamped to the cap,
+      beyond the corner, and mu = mu_min(x0, s2) to 1e-9 (Psi(mu) = 0 and Psi(mu - 1e-9) > 0, with Psi of
+      bands_first_order.hpp on a grid of S); the C++ one-step Fourier matrix (cpp_matrix at mode 15 of 32 and at the
+      model's least damped mode) agrees with coupled_matrix at that pair (the tolerance of check 7), and the spectral
+      radius is <= 1 + 1e-9 (the C++ matrices, and the model over 721 phi);
+   d. the refused configurations exit with status 2 with the message of their rule, and run without the refused key:
+      map2=1 with picard=2 (and ce=0, so that the ce=1/picard rule does not fire first); s2f with picard=2, with dose=net
+      (map2=0 and 1), with dose=ev and with s2=; s2f = +-inf, nan and malformed values; map2 (dose=net and dose=lw) and
+      s2f with closure=mk; map2 with dose=lw and dose=host (map2 is the network dose's mapping).
 """
 import json
 import os
@@ -149,15 +172,16 @@ def coupled_matrix(phis, nu, M, mu, s2, picard, ce):
     return out
 
 
-def cpp_matrix(nu, M, a, s2, picard, ce, p2cap=1, N=32, k=15, amps=(1e-6, 1e-7), tag="m", binary=None):
+def cpp_matrix(nu, M, a, s2, picard, ce, p2cap=1, N=32, k=15, amps=(1e-6, 1e-7), tag="m", binary=None, dose=None):
     """One-step Fourier matrix of (rho, q, E) of main_ldo1d at mode k: test 'wave' with the wave in rho, u or p (+-amp,
     central differences, extrapolated linearly to amplitude 0 from two amplitudes: max(|u_L|, |u_R|) makes the
     response to a velocity wave non-smooth at O(amp)), one step of dt = nu dx (cfl=1, T = nu dx, startup=0, Mach guard
-    off), dose const (a, s2), FCT off; converted to conserved inputs with d(rho, q, E)/d(rho, u, p) of the base state."""
+    off), dose const (a, s2), FCT off; converted to conserved inputs with d(rho, q, E)/d(rho, u, p) of the base state.
+    dose: keys that replace the constant dose (a, s2 then unused), e.g. ["dose=lw", "s2f=1.0", "pos=1", "prelax=1"]."""
     dx = 1.0 / N
-    keys = ["dose=const", f"a={a!r}", f"s2={s2!r}", "fct=0", "startup=0", "mguard=0", f"picard={picard}", f"ce={ce}",
-            f"p2cap={p2cap}", "cfl=1", f"T={nu * dx!r}", f"k={k}", f"M={M!r}", "gtol=1e-13", f"grestart={N + 8}",
-            "gmaxit=4000"] + (["jacobi=1", "warm=1"] if ce else [])
+    keys = (dose if dose is not None else ["dose=const", f"a={a!r}", f"s2={s2!r}"]) + [
+        "fct=0", "startup=0", "mguard=0", f"picard={picard}", f"ce={ce}", f"p2cap={p2cap}", "cfl=1", f"T={nu * dx!r}",
+        f"k={k}", f"M={M!r}", "gtol=1e-13", f"grestart={N + 8}", "gmaxit=4000"] + (["jacobi=1", "warm=1"] if ce else [])
     tr = os.path.join(S.RUNS, f"{tag}.trace")
     out = os.path.join(S.RUNS, f"{tag}.bin")
     Bs = []
@@ -230,18 +254,22 @@ POS_CASES = (   # label, test, keys, exact Riemann data (left, right, x0, T) or 
 
 
 def run_pos(test, N, opts, tag):
-    """main_ldo1d, method ldo: output file (bytes, header, rho, u, p) and the 'positivity:' line (dict; None if absent)."""
+    """main_ldo1d, method ldo: output file (bytes, header, rho, u, p), the 'positivity:' line (dict; None if absent) and
+    the number of faces outside the validated stability domain (the 'stability domain:' line; None if not validated)."""
     out = os.path.join(S.RUNS, f"{tag}.bin")
     r = subprocess.run([S.BIN, test, str(N), "ldo", *opts, f"out={out}"], capture_output=True, text=True, check=True)
     with open(out, "rb") as f:
         data = f.read()
     raw = np.frombuffer(data, dtype=np.float64)
     n = int(raw[0])
-    pos = None
+    pos, outside = None, None
     for ln in r.stdout.splitlines():
         if ln.startswith("positivity:"):
             pos = {k: float(v) for k, v in (t.split("=") for t in ln.split()[1:])}
-    return dict(bytes=data, h=raw[:20], rho=raw[20:20 + n], state=raw[20:], steps=int(raw[4]), pos=pos)
+        if ln.startswith("stability domain:") and "faces outside " in ln:
+            outside = int(ln.split("faces outside ")[1].split(",")[0])
+    return dict(bytes=data, h=raw[:20], rho=raw[20:20 + n], state=raw[20:], steps=int(raw[4]), pos=pos,
+                outside=outside)
 
 
 def pos_summary(d):
@@ -249,6 +277,174 @@ def pos_summary(d):
     ps = d["pos"]
     return (f"floored {int(ps['pos_floored_solve'])}/{int(ps['pos_floored_final'])} (solves/final), Newton "
             f"{ps['pos_newton'] / max(3 * d['steps'], 1):.3f}/{int(ps['pos_newton_max'])} (mean/max)")
+
+
+# ------------------------------------------------------------------------------------------------------------------
+# output mapping on the exact joint set (learned/SPEC.md, section 12)
+# ------------------------------------------------------------------------------------------------------------------
+S2_CAP = 1.45   # ldo1d::kS2CapFactor: the round-2 s2 range is [-3, 1.45 (1 - x0^2)]
+CASES9 = ([(c[0], 400, []) for c in S.RIEMANN.values()]           # the cases of run_suite: 10 Riemann problems, smooth
+          + [("smooth", 100, ["cfl=0.4"]), ("smooth", 100, ["cfl=0.95"]),
+             ("smooth", 100, ["cfl=1"])])   # x0 within a few 1e-15 of 1 at the fastest face: band_capped, not band_1d
+
+
+def corner_net():
+    """netio.init_lw with output biases (-1, 0) and zero output weights: z = (-1, 0) at every face, so under map2 a = -1,
+    s2 = s2_c = 0.75 (1 - x0^2) and mu = x0^2: S2MAX (dose=lw s2=0.75) up to the rounding of mu / lam (SPEC section 12)."""
+    layers = netio.init_lw(out_bias=(-1.0, 0.0))
+    layers[-1] = (np.zeros_like(layers[-1][0]), layers[-1][1])
+    return layers
+
+
+def psi_grid(mu, nu, s2, n=200001):
+    """Psi(mu; nu, s2) = max over S in [0, 1] of Phi(S) = S mu^2 - mu + nu^2 (1 - S)(1 + (2/3) s2 S)^2 on a uniform grid
+    of S (bands_first_order.hpp: |G|^2 - 1 = 4 S Phi(S) for the explicit amplification factor, stable iff Psi <= 0;
+    Psi is convex in mu, so the admissible mu form the band [mu_min, mu_max]). The grid misses the maximum by < 1e-11."""
+    S = np.linspace(0.0, 1.0, n)
+    return float(np.max(S * mu * mu - mu + nu * nu * (1.0 - S) * (1.0 + (2.0 / 3.0) * s2 * S) ** 2))
+
+
+def frontier_point(nu, M, c, N=32):
+    """(x0, s2, mu) of dose=lw s2f=c on the round-2 host at the face Courant number nu: the pair the C++ computes with
+    bands1::band_1d, read from the dump of one step of the uniform state (test wave with amp=0, the keys of cpp_matrix;
+    every face alike)."""
+    fn = os.path.join(S.RUNS, "v9_front.dump")
+    subprocess.run([S.BIN, "wave", str(N), "ldo", "dose=lw", f"s2f={c!r}", *S.FIX2, "fct=0", "startup=0", "mguard=0",
+                    "cfl=1", f"T={nu * (1.0 / N)!r}", f"M={M!r}", "amp=0", f"dump={fn}",
+                    f"out={os.path.join(S.RUNS, 'v9_front.bin')}"], check=True, capture_output=True)
+    D = np.fromfile(fn).reshape(-1, NREC)
+    assert len(D) == N + 1 and all(np.ptp(D[:, j]) == 0.0 for j in (1, 10, 11, 12)), "uniform faces expected"
+    return D[0, 1], D[0, 10], D[0, 12]
+
+
+def check_map2(check, nets):
+    """Check 9 (learned/SPEC.md, section 12) on the round-2 host S.FIX2; nets: the random networks of check 6."""
+    # 9a. joint set, band and FCT bounds, validated domain: map2 with random networks, dose=lw s2f=c, the suite cases
+    corner = os.path.join(S.BUILD, "net_corner_map2.txt")
+    netio.save(corner, corner_net())
+    configs = ([(f"map2=1 dose=net {os.path.basename(fn)}", ["dose=net", f"weights={fn}", "map2=1"]) for fn in nets]
+               + [(f"dose=lw s2f={c}", ["dose=lw", f"s2f={c}"]) for c in (0.85, 1.0, 1.25, 1.45, 3.0)])
+    names = [" ".join([test] + extra) for test, _, extra in CASES9]
+    cap_bytes = {}
+    for label, dose in configs:
+        rows = []   # viol_joint, band violation, FCT violation, faces outside, finite, mean s2_eff, same as s2f=1.45
+        for name, (test, N, extra) in zip(names, CASES9):
+            d = run_pos(test, N, dose + S.FIX2 + extra, "v9_a")
+            h = d["h"]
+            if label == "dose=lw s2f=1.45":
+                cap_bytes[name] = d["bytes"]
+            rows.append((h[19], max(h[12], h[13]), h[16], d["outside"],
+                         bool(np.all(np.isfinite(d["state"])) and np.all(np.isfinite(h))), h[18],
+                         d["bytes"] == cap_bytes.get(name)))
+        vj, vb, vf, s2m = (np.array([r[j] for r in rows], dtype=float) for j in (0, 1, 2, 5))
+        outside = [r[3] for r in rows]
+        good = (bool(np.all(vj < 1e-14) and np.all(vb < 1e-14) and np.all(vf < 1e-12))
+                and all(o == 0 for o in outside) and all(r[4] for r in rows))
+        info = (f"{len(rows)} cases: max viol_joint {vj.max():.1e} ({names[int(np.argmax(vj))]}), band {vb.max():.1e}, "
+                f"FCT {vf.max():.1e} ({names[int(np.argmax(vf))]}), faces outside {sum(o or 0 for o in outside)}"
+                f"{'' if all(o is not None for o in outside) else ' (domain not reported)'}, "
+                f"{'finite' if all(r[4] for r in rows) else 'NON-FINITE'}, mean s2_eff {s2m.min():+.3f} .. {s2m.max():+.3f}")
+        if label == "dose=lw s2f=3.0":   # clamped to the cap 1.45 (1 - x0^2): the runs of s2f=1.45, bit for bit
+            same = all(r[6] for r in rows)
+            good &= same
+            info += f"; output files {'identical' if same else 'NOT identical'} to s2f=1.45 (the cap)"
+        check(f"map2/s2f joint set, FCT bounds, domain (FIX2): {label}", good, info)
+    # 9b. S2MAX reproduced: dose=lw s2f=0.75 and the corner network under map2 against dose=lw s2=0.75 (their mu differ
+    # from S2MAX's at round-off). At the default gtol the pressure solves are accurate to the GMRES tolerance only, and
+    # their error responds to round-off differences of the input at that level, so the difference grows (smooth cfl 0.4:
+    # from one ulp at the first step with s2 to 3.3e-12 at T; 6e-14 with gtol 1e-14). So sod and smooth are checked on
+    # converged solves (gtol 1e-14, as check 8b), and the default-gtol differences are reported for every case.
+    def s2max_diff(test, N, keys, tag):
+        """(max over rho, u, p of max |diff| / max |S2MAX|, steps - S2MAX steps) for s2f=0.75 and the corner network."""
+        ref = run_pos(test, N, ["dose=lw", "s2=0.75"] + keys, f"{tag}_s2max")
+        out = []
+        for dose in (["dose=lw", "s2f=0.75"], ["dose=net", f"weights={corner}", "map2=1"]):
+            d = run_pos(test, N, dose + keys, tag)
+            A, B = d["state"].reshape(3, -1), ref["state"].reshape(3, -1)
+            out.append((float(np.max([np.max(np.abs(a - b)) / max(np.max(np.abs(b)), 1e-300) for a, b in zip(A, B)])),
+                        d["steps"] - ref["steps"]))
+        return out
+
+    def fmt(n, rel):
+        (r1, s1), (r2, s2_) = rel[n]
+        return f"{n} {r1:.1e} / {r2:.1e}" + ("" if s1 == s2_ == 0 else f" (steps {s1:+d} / {s2_:+d})")
+    rel = {n: s2max_diff(test, N, S.FIX2 + extra, "v9_b") for n, (test, N, extra) in zip(names, CASES9)}
+    strict = [(n, case) for n, case in zip(names, CASES9) if case[0] in ("sod", "smooth")]   # no chaotic FCT flips there
+    relc = {n: s2max_diff(test, N, S.FIX2 + extra + CONVERGED + [f"grestart={N + 8}"], "v9_bc")
+            for n, (test, N, extra) in strict}
+    check("S2MAX reproduced by s2f=0.75 and the map2 corner network: sod, smooth (converged solves)",
+          all(r <= 1e-12 and ds == 0 for n in relc for r, ds in relc[n]),
+          "max over rho, u, p of max |state - S2MAX| / max |S2MAX| (s2f=0.75 / corner network), gtol 1e-14: "
+          + "; ".join(fmt(n, relc) for n in relc) + " (tolerance 1e-12, same steps)")
+    print("      S2MAX vs s2f=0.75 / corner network, default gtol (FCT decisions at round-off can flip, except on sod and "
+          "smooth): " + "; ".join(fmt(n, rel) for n in names))
+    # 9c. frontier points: the C++ pair (mu_min, s2), the C++ one-step Fourier matrix against the model, spectral radii
+    D3 = DOMAINS[(3, 1, 1)]
+    phis = np.linspace(1e-3, np.pi, 721)
+    N32 = 32
+    psi_at, psi_below, s2_exact, worst_mat, worst_cpp, worst_mod, nmat, modes = 0.0, np.inf, True, 0.0, -1.0, -1.0, 0, set()
+    for c in (1.0, 1.45):
+        for M in (0.1, 1.0, 5.0):
+            for frac in (1.0, 0.9, 0.6, 0.3):
+                nu = min(frac * nu_limit(D3, M), 0.9999)   # (a velocity wave needs nu (1 + amp) < 1 for one step)
+                x0, s2, mu = frontier_point(nu, M, c, N=N32)
+                n = 1.0 - x0 * x0
+                s2_exact &= bool(s2 == min(S2_CAP * n, max(-3.0, c * n)) and s2 > 0.75 * n)   # beyond the corner
+                psi_at = max(psi_at, abs(psi_grid(mu, x0, s2)))        # mu admissible (Psi = 0: on the frontier) ...
+                psi_below = min(psi_below, psi_grid(mu - 1e-9, x0, s2))   # ... and mu - 1e-9 not: mu = mu_min to 1e-9
+                worst_mod = max(worst_mod, np.abs(np.linalg.eigvals(coupled_matrix(phis, nu, M, mu, s2, 3, 1))).max() - 1.0)
+                rk = [np.abs(np.linalg.eigvals(coupled_matrix([2 * np.pi * k / N32], nu, M, mu, s2, 3, 1)[0])).max()
+                      for k in range(1, N32 // 2 + 1)]
+                for k in sorted({15, 1 + int(np.argmax(rk))}):   # check 7's mode and the least damped one
+                    Gc = cpp_matrix(nu, M, None, None, 3, 1, 1, N=N32, k=k, tag="v9_mode",
+                                    dose=["dose=lw", f"s2f={c!r}", "pos=1", "prelax=1"])
+                    Gm = coupled_matrix([2 * np.pi * k / N32], nu, M, mu, s2, 3, 1)[0]
+                    worst_mat = max(worst_mat, float(np.abs(Gc - Gm).max() / max(1.0, np.abs(Gm).max())) / matrix_tol(M))
+                    worst_cpp = max(worst_cpp, np.abs(np.linalg.eigvals(Gc)).max() - 1.0)
+                    nmat += 1
+                    modes.add(k)
+    check("frontier points (dose=lw s2f=1, 1.45): C++ (mu, s2) = (mu_min(x0, s2), c (1 - x0^2)) clamped",
+          s2_exact and psi_at <= 1e-10 and psi_below > 0.0,
+          f"24 points (M = 0.1, 1, 5; nu = 1, 0.9, 0.6, 0.3 x nu_limit(M), at most 0.9999): s2 exact, max |Psi(mu)| = "
+          f"{psi_at:.1e}, min Psi(mu - 1e-9) = {psi_below:+.1e} (Psi of bands_first_order on a grid of 200001 S)")
+    check("frontier points: C++ one-step matrix = linear model inside the validated domain", worst_mat <= 1.0,
+          f"max |G_cpp - G_model| / max(1, |G|) / tol = {worst_mat:.2f} (tol 1e-6; {nmat} matrices, modes k = "
+          f"{', '.join(str(k) for k in sorted(modes))} of 32: 15 and the least damped mode of the model)")
+    check("frontier points: spectral radius <= 1 + 1e-9 (C++ matrix; model over 721 phi)",
+          worst_cpp <= 1e-9 and worst_mod <= 1e-9, f"max(rho - 1): C++ {worst_cpp:.1e}, model {worst_mod:.1e}")
+    # 9d. refused configurations: exit status 2 with the message of their rule; without the refused key they run
+    w = f"weights={nets[0]}"
+    lw2 = ["dose=lw"] + S.FIX2
+    refused9 = (   # keys, the key whose removal makes the configuration valid, expected message (stderr)
+        (["dose=net", w, "map2=1", "ce=0", "picard=2"], "map2=1", "map2 needs picard = 3"),
+        (["dose=lw", "s2f=1", "ce=0", "picard=2"], "s2f=1", "s2f needs picard = 3"),
+        (["dose=net", w, "map2=1", "s2f=1"] + S.FIX2, "s2f=1", "s2f is a constant control"),
+        (["dose=net", w, "s2f=1"] + S.FIX2, "s2f=1", "s2f is a constant control"),
+        (["dose=ev", "cev=1", "s2f=1"] + S.FIX2, "s2f=1", "s2f is a constant control"),
+        (lw2 + ["s2f=1", "s2=0.5"], "s2=0.5", "s2f and s2 exclude each other"),
+        (lw2 + ["s2f=inf"], "s2f=inf", "s2f must be finite"),
+        (lw2 + ["s2f=-inf"], "s2f=-inf", "s2f must be finite"),
+        (lw2 + ["s2f=nan"], "s2f=nan", "s2f must be finite"),
+        (lw2 + ["s2f=0.85x"], "s2f=0.85x", "bad value s2f=0.85x"),
+        (lw2 + ["s2f="], "s2f=", "bad value s2f="),
+        (["dose=net", w, "map2=1", "closure=mk", "picard=3"], "closure=mk", "need the DK closure"),
+        (["dose=lw", "map2=1", "closure=mk", "picard=3"], "map2=1", "map2 and s2f need the DK closure"),
+        (["dose=lw", "s2f=1", "closure=mk", "picard=3"], "s2f=1", "map2 and s2f need the DK closure"),
+        (lw2 + ["map2=1"], "map2=1", "map2 is the output mapping of the network dose"),
+        (["dose=host", "map2=1"] + S.FIX2, "map2=1", "map2 is the output mapping of the network dose"))
+    res, good = [], True
+    for keys, drop, msg in refused9:
+        args = [S.BIN, "sod", "50", "ldo"]
+        out = f"out={os.path.join(S.RUNS, 'v9_ref.bin')}"
+        r = subprocess.run(args + keys + [out], capture_output=True, text=True)
+        r0 = subprocess.run(args + [k for k in keys if k != drop] + [out], capture_output=True, text=True)
+        ok_ = r.returncode == 2 and msg in r.stderr and r0.returncode == 0
+        good &= ok_
+        shown = " ".join([k for k in keys if not k.startswith("weights=") and k not in S.FIX2]
+                         + (["FIX2"] if all(k in keys for k in S.FIX2) else [k for k in keys if k in S.FIX2]))
+        res.append(f"[{shown}]:{r.returncode}{'' if ok_ else ' (' + r.stderr.strip() + f'; without {drop}: {r0.returncode})'}")
+    check("map2/s2f: refused configurations exit with status 2 (their rule's message; without the key they run)", good,
+          " ".join(res))
 
 
 def main():
@@ -570,6 +766,9 @@ def main():
     check("floor relaxation: LeBlanc tube, N=400, cfl 0.9, host dose: L1(rho) <= 6e-3", L1["FIX2"] <= 6e-3 and nrel > 0,
           f"L1(rho): FIX2 {L1['FIX2']:.3e} (relaxed cells {int(nrel)}), prelax=0 {L1['prelax=0']:.3e}, "
           f"pos=0 {L1['pos=0']:.3e}")
+
+    # 9. output mapping on the exact joint set, round 2 (learned/SPEC.md, section 12)
+    check_map2(check, nets)
     print("ALL PASS" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1
 

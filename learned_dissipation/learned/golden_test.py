@@ -1,10 +1,12 @@
-"""Golden test of the learned dose (learned/SPEC.md, sections 10 and 11): the C++ operator against the JAX twin.
+"""Golden test of the learned dose (learned/SPEC.md, sections 10, 11 and 12): the C++ operator against the JAX twin.
 
-    python learned_dissipation/learned/golden_test.py               # everything (about 10 min on 4 cores)
+    python learned_dissipation/learned/golden_test.py               # everything (24 min with --workers 2 on 4 cores,
+                                                                    # 2 of them busy with a training run)
     python learned_dissipation/learned/golden_test.py --skip bench,grad --only sod,blast
         --only <s,...>   run only the cases whose label contains one of the substrings (the LeBlanc check of part 7:
-                         label 'leblanc cfl=0.9 N=400 host pos')
-        --skip <part,..> skip parts: cases, upstream, pos (part 7, LeBlanc included), fourier, matrix, grad, bench
+                         label 'leblanc cfl=0.9 N=400 host pos'; part 8: e.g. 'map2', 's2f=', 'netcorner')
+        --skip <part,..> skip parts: cases, upstream, pos (part 7, LeBlanc included), map2 (part 8), fourier, matrix,
+                         grad, bench
         --json <file>    where to write every number (default build/golden/golden_results.json)
         --workers <n>    parallel C++ runs (default 3)
 
@@ -23,7 +25,8 @@ status 0 iff every check passes.
       only, the Zalesak branch chosen by the sign of the density jump, ratios of round-off-level inflows) and the
       smoothness features amplify round-off by up to 1/(1e-6 ref), so on many runs a round-off perturbation grows to
       1e-7..1e-1. The spread of a run is the largest final-state change of the C++ under cfl + 1 ulp, cfl + 2 ulp and a
-      10x looser gtol (the twin solves the pressure systems exactly, the C++ to gtol), and of the twin under cfl + 1 ulp.
+      10x looser gtol (the twin solves the pressure systems exactly, the C++ to gtol), and of the twin under cfl + 1 ulp
+      (at cfl = 1, which admits no larger cfl, the shifts go down: ulp_shift).
       On chaotic runs this check carries little information; (b) is the precise one. Four perturbations are a small
       sample of a sensitivity driven by rare discrete events (FCT factors flipping at round-off-level faces), so where
       (a) fails while the dt rule and every teacher-forced step pass, the spread is re-estimated with the C++ under
@@ -45,7 +48,13 @@ status 0 iff every check passes.
       This is the precise check that both implement the same map; (a) bounds the divergence of the trajectories;
    c. the per-face dump of the last step (main_ldo1d dump=: x0..x7, a, s2, alpha, mu_eff, s2_eff, nu) against the
       twin's dump of the same step from the same C++ state, jitted and op by op with the C++ arithmetic: max abs
-      difference <= 1e-10;
+      difference <= 1e-10; alpha, mu_eff and s2_eff are not compared on the faces whose anti-diffusive flux is
+      subnormal in the C++ (evaluated in numpy from the C++ state, which keeps subnormals as g++ does) and on their
+      neighbours: XLA flushes subnormal results to zero (SPEC section 9), so the twin can find no anti-diffusive flux
+      there and skip the face (alpha = 1) where the C++ limits a subnormal one (alpha = 0 in a uniform region), which
+      through the Zalesak sums can also change alpha at the two neighbouring faces; alpha A stays subnormal and the
+      step is the same (part 8, toro3 lw s2f=0.85: q = 8.6e-308 ahead of the shock gives Ar = -6.1e-309 at one face;
+      the faces where this mattered are reported);
    d. no capped pressure solve; the trace's final state is the output state; viol_joint < 1e-14 and FCT bound
       violation < 1e-12 in both implementations; with the host fix no face outside the validated (M, nu) domain in
       either implementation (SPEC section 4.1; the Mach guard is on).
@@ -83,8 +92,22 @@ status 0 iff every check passes.
    against central differences (h = 1e-3 ... 1e-6) with the dt sequence of the unperturbed rollout frozen (dt is under
    stop_gradient). Relative error <= 1e-5 at the best h; an outlier passes only if the central differences with
    h <= 1e-4 disagree among themselves by more than 1e-5 (the loss is not smooth on that scale: FCT switching), and it
-   is reported. The reverse mode (jax.grad, used for training) must give grad . v = jvp to 1e-10. Informational: the
-   jvp with plain AD through the Zalesak ratios (fct_grad='exact') instead of the default regularised derivative.
+   is reported. The reverse mode (jax.grad, used for training) must give grad . v = jvp to 1e-10 (and be finite).
+   Informational: the jvp with plain AD through the Zalesak ratios (fct_grad='exact') instead of the default
+   regularised derivative.
+   With the round-2 output mapping (SPEC section 12; map2 with the round-2 host, the same targets): rp asym map2, the
+   asymmetric flooring problem with output biases (-0.9, 0.3) (under map2 the network of part 5, z ~ (-2.5, 0), i.e.
+   a = -1 and s2 ~ s2_c, floors only 2 cells and relaxes none; this one floors 29 and relaxes 8, with an unsaturated
+   level), and sod map2 (30 steps, loss of rho) with output biases (-0.5, 0.3) (a ~ -0.5); in both s2 ~ 1.05 (1 -
+   x0^2) lies beyond the corner s2_c = 0.75 (1 - x0^2) (checked: on at least half the faces after startup), so that
+   mu_min comes from the edge solver of bands_jax.band_capped and its implicit derivative. And the derivatives of
+   band_capped itself on a grid of (x0, s2) over the round-2 range: finite in forward and reverse mode, also where a
+   closed form applies (mu_lo = x0^2 in the Lax-Wendroff range, mu_hi = 1 in the Lax-Friedrichs range) and the edge
+   solver runs on a branch that jnp.where discards (reverse mode multiplies its derivative by a zero cotangent: a
+   non-finite one, e.g. sqrt'(0) in psi, would make the gradient NaN); there the closed form's derivatives bit for bit;
+   forward = reverse mode to 1e-12 on the edge solver; central differences reported; and the gradient of the map2 loss
+   (sod, N = 50, 30 steps) finite at the corner network and at a network below the corner (every face in the
+   closed-form range).
    Projected gradient on FCT-active runs (where the derivative pad matters): lax and toro3, N = 200, full T, grad
    along 20 random unit directions against central differences (frozen dt) taken as the median over 7 step sizes
    1e-3 .. 1e-6 (the loss jumps at round-off-level FCT decisions, so a single step size is unreliable):
@@ -132,6 +155,32 @@ status 0 iff every check passes.
       non-converged solve, the Theorem 1 bounds; reported: L1(rho) of prelax=0 and of pos=0. In addition (not in SPEC
       section 11, which has LeBlanc C++ only): the twin teacher-forced along that C++ run with the tolerances of 2b and
       7d (dt, rho, q, E, p, floored cells, floored sets, counts).
+8. Output mapping on the exact joint set, round 2 (SPEC section 12; run after part 7). Every case runs with the round-2
+   host (run_suite.FIX2 / twin HOST_FIX2, labels '... pos'), N = 200, the tests' default T, the GMRES settings of part
+   2. The network dose with the round-2 mapping (map2=1: a = clamp(z0, -1, 1); s2 piecewise linear in z1 with the
+   corner s2_c = 0.75 (1 - x0^2) at z1 = 0, clamped to [-3, 1.45 (1 - x0^2)]; mu on the exact band [mu_min(x0, s2),
+   min(mu_upper, mu_max(x0, s2))], C++ bands1::band_1d, twin bands_jax.band_capped) with the random network net1
+   (netio.init_random(seed=1), as in part 2) and the corner network netcorner (netio.init_lw with output biases (-1, 0)
+   and zero output weights: (a, s2) = (-1, s2_c) at every face, S2MAX) on sod, toro3, smooth (cfl 0.95 and 0.4),
+   dblrare, rptwoshocks (cfl 0.25), contact1e5 and the periodic rp of part 7 (a collision and an expansion into near
+   vacuum); the constant control s2f=c (s2 = clamp(c (1 - x0^2), -3, 1.45 (1 - x0^2)), the dose's level raised to
+   mu_min) with dose=lw and c = 0.85, 1.45 on sod, lax, smooth (cfl 0.4) and toro3; on each of these tests also S2MAX
+   (dose=lw s2=0.75) and dose=lw s2f=0.75. Every check of parts 2 and 7 (final state with the spread rule, teacher
+   forcing over every step with the op-by-op fallback (mlp_cpp; the round-2 mapping has no tanh), last-step dump,
+   solver, viol_joint < 1e-14 and FCT bounds in both implementations, domain; the positivity checks a-f), and:
+   a. the C++ dump records the mapped (a, s2) on every face of the last step: equal bit for bit to the mapping
+      recomputed in numpy from the dump's own features x0..x7 (the network as ldo1d::Net::eval, mlp_cpp);
+   b. the op-by-op twin dump equals the C++ dump bit for bit (up to subnormal flush, |d| < 2.2e-308) in the fields
+      without a band edge (f, x0..x7, a, s2, nu), and in every field where all faces lie in the closed-form range of the
+      band (corner network, S2MAX, s2f=0.75: s2 = s2_c, mu_lo = x0^2, mu_hi = 1); elsewhere alpha, mu_eff and s2_eff
+      carry the round-off of the two edge solvers (they agree to 6.7e-16) and are checked to 1e-10 as in 2c;
+   c. random network: s2 reaches beyond the corner (s2 > s2_c) on some faces of the teacher-forced steps (every step
+      from the C++ states; the last one agrees with the C++ dump to 1e-10), so the extended range is exercised;
+      reported: the count in the C++ last-step dump and the range of s2 / (1 - x0^2);
+   d. the corner network and s2f=0.75 equal S2MAX to round-off in both implementations (s_eff = x0^2 / lam instead
+      of s_of_level(-1) = smax - (smax - lam smax^2)): final rho, u, p within max(1e-9, 10 spread) of S2MAX's (spread:
+      the larger of the two cases' spreads, extended where computed), equal step counts where that is 1e-9; the
+      largest differences are reported.
 """
 import argparse
 import concurrent.futures as cf
@@ -184,9 +233,15 @@ FIELDS = ("rho", "u", "p")
 STATE_FIELDS = ("rho", "q", "E", "p")
 
 
-def ulp_up(x, n=1):
+def ulp_shift(x, n=1):
+    """The cfl x moved by n ulp: up, or down where up would leave the admissible range (0, 1] (cfl = 1, part 8)."""
+    y = x
     for _ in range(n):
-        x = math.nextafter(x, math.inf)
+        y = math.nextafter(y, math.inf)
+    if y <= 1.0:
+        return y
+    for _ in range(n):
+        x = math.nextafter(x, -math.inf)
     return x
 
 
@@ -247,6 +302,10 @@ def corner_net(z0, z1):
     return layers
 
 
+CORNER2 = dict(out_bias=(-1.0, 0.0), out_gain=0.0)   # SPEC section 12: netio.init_lw with output biases (-1, 0) and zero
+# output weights: z = (-1, 0) at every face, i.e. (a, s2) = (-1, s2_c) under map2 = S2MAX (dose=lw s2=0.75) to round-off
+
+
 def net_files():
     files = {}
     for seed in (1, 2):
@@ -257,6 +316,9 @@ def net_files():
         fn = os.path.join(OUT, f"net_{name}.txt")
         netio.save(fn, corner_net(z0, z1))
         files[name] = fn
+    fn = os.path.join(OUT, "net_corner2.txt")   # part 8: the corner of the round-2 mapping (label 'netcorner')
+    netio.save(fn, netio.init_lw(**CORNER2))
+    files["corner"] = fn
     return files
 
 
@@ -272,14 +334,16 @@ def make_case(test, N, dose, fix, cfl=None, net=None, nets=None, extra=(), name=
     host = (POS_HOSTS[pos][0] if pos else FIX) if fix else []
     phys = list(extra) + list(dose) + host + ([f"cfl={cfl!r}"] if cfl is not None else [])
     solver = [f"gtol={gtol:g}", f"grestart={ncell + 8}", "gmaxit=100000"]
-    dlab = " ".join(dose).replace("dose=", "")
-    if net is not None:
-        dlab += f"{net}"
+    dlab = " ".join(dose).replace("dose=", "").split()
+    if net is not None:   # the network's name right after the dose (net1, netLWhi; part 8: net1 map2=1)
+        dlab[0] += f"{net}"
+    dlab = " ".join(dlab)
     label = (f"{name or test}{'' if cfl is None else f' cfl={cfl}'} N={N} {dlab}{'' if fix else ' upstream'}"
              f"{POS_HOSTS[pos][1] if pos else ''}")
     tag = label.replace(" ", "_").replace("=", "").replace(".", "p")
     weights = [f"weights={nets[net]}"] if net is not None else []
     return dict(label=label, tag=tag, test=test, N=N, ncell=ncell, fix=fix, gtol=gtol, net=net,
+                net_file=nets[net] if net is not None else None,
                 phys=phys, keys=phys + weights + solver, cfl=cfl, pos=pos)
 
 
@@ -357,6 +421,46 @@ def pos_list(nets):
     return cases
 
 
+# SPEC section 12, golden test (part 8): the round-2 output mapping (map2=1) of the network dose and the constant control
+# s2f=<c>, every case with the round-2 host FIX2 (prelax=1), N = 200, the tests' default T. (label name, test, test
+# keys, cfl): the network tests (random network net1 = netio.init_random(seed=1), and the corner network of CORNER2) and
+# the tests of the constant control (s2f = 0.85, 1.45); on each test also S2MAX (dose=lw s2=0.75) and s2f=0.75, which
+# the corner network and s2f=0.75 must reproduce to round-off. smooth at cfl = 1 is in both lists: there the fastest
+# face has x0 within a few 1e-15 of 1, where bands1::band_1d declared the band empty below the cap (the network dose
+# gave NaN, s2f = 1.45 mu = mu_upper); ldo1d::band_capped, as the twin's, is not empty there
+RP_PERIODIC = POS_TESTS[4][2]                                      # part 7: a collision and an expansion, periodic
+assert RP_PERIODIC[0] == "bc=periodic"
+MAP2_TESTS = (("sod", "sod", (), None), ("toro3", "toro3", (), None), ("smooth", "smooth", (), 0.95),
+              ("smooth", "smooth", (), 0.4), ("smooth", "smooth", (), 1.0), ("dblrare", "dblrare", (), None),
+              ("rptwoshocks", "rptwoshocks", (), 0.25), ("contact1e5", "contact1e5", (), None),
+              ("rp periodic", "rp", RP_PERIODIC, None))
+S2F_TESTS = (("sod", "sod", (), None), ("lax", "lax", (), None), ("smooth", "smooth", (), 0.4),
+             ("smooth", "smooth", (), 1.0), ("toro3", "toro3", (), None))
+S2F_VALUES = (0.85, 1.45)
+S2MAX = ["dose=lw", "s2=0.75"]
+MAP2_EXACT_ROLES = ("corner", "s2max", "s2f075")   # every face in the closed-form range of the band (s2 = s2_c)
+
+
+def map2_list(nets):
+    """Part 8 cases; each carries its role (random, corner, s2max, s2f075, s2f) and its group (name, cfl), by which
+    the corner network and s2f=0.75 are compared with S2MAX of the same test."""
+    cases = []
+    tests = list(MAP2_TESTS) + [t for t in S2F_TESTS if t not in MAP2_TESTS]
+    for t in tests:
+        name, test, extra, cfl = t
+        doses = []
+        if t in MAP2_TESTS:
+            doses += [(["dose=net", "map2=1"], 1, "random"), (["dose=net", "map2=1"], "corner", "corner")]
+        doses += [(S2MAX, None, "s2max"), (["dose=lw", "s2f=0.75"], None, "s2f075")]
+        if t in S2F_TESTS:
+            doses += [(["dose=lw", f"s2f={v!r}"], None, "s2f") for v in S2F_VALUES]
+        for dose, net, role in doses:
+            c = make_case(test, 200, dose, True, cfl=cfl, net=net, nets=nets, extra=extra, name=name, pos="fix2")
+            c.update(map2_role=role, map2_group=(name, cfl), keep_states=True)
+            cases.append(c)
+    return cases
+
+
 PERTURBED = ("ulp1", "ulp2", "gtol10")
 
 
@@ -372,7 +476,7 @@ def cpp_jobs(c, S_setup_cfl):
     c0 = S_setup_cfl if c["cfl"] is None else c["cfl"]
     jobs = [("base", c["keys"], True)]
     for n in (1, 2):
-        keys = [k for k in c["keys"] if not k.startswith("cfl=")] + [f"cfl={ulp_up(c0, n)!r}"]
+        keys = [k for k in c["keys"] if not k.startswith("cfl=")] + [f"cfl={ulp_shift(c0, n)!r}"]
         jobs.append((f"ulp{n}", keys, False))
     keys = [k for k in c["keys"] if not k.startswith("gtol=")] + [f"gtol={10 * c['gtol']:g}"]
     jobs.append(("gtol10", keys, False))
@@ -386,12 +490,7 @@ def cpp_jobs(c, S_setup_cfl):
 def twin_setup(c):
     opts, over = T.parse_keys(c["phys"])
     S0, su = T.init_test(c["test"], c["N"], **over)
-    if c["net"] is None:
-        params = None
-    elif c["net"] in CORNERS:
-        params = T.load_net(os.path.join(OUT, f"net_{c['net']}.txt"))
-    else:
-        params = T.load_net(os.path.join(OUT, f"net_random{c['net']}.txt"))
+    params = None if c.get("net_file") is None else T.load_net(c["net_file"])   # the file the C++ reads (weights=)
     return S0, su, opts, params
 
 
@@ -427,11 +526,13 @@ class _JnpLibmTanh:
 
 
 @contextlib.contextmanager
-def cpp_arithmetic():
+def cpp_arithmetic(map2=False):
     """Op-by-op evaluation of the twin with the C++ arithmetic (SPEC section 10): no jit (XLA cannot contract a*b + c
     into an FMA, as g++ -O2 does not either), the network evaluated as ldo1d::Net::eval (mlp_cpp in place of twin.mlp,
     which advective_flux calls by its module name) and the output mapping's tanh from libm (twin.jnp, the name the twin
-    calls jax.numpy by, is a proxy whose tanh is libm's). Yields a call counter of the replaced network."""
+    calls jax.numpy by, is a proxy whose tanh is libm's). Yields a call counter of the replaced network. map2: the
+    round-2 output mapping (SPEC section 12), which has no tanh (a = clamp(z0, -1, 1), s2 piecewise linear in z1), so
+    the proxy's tanh must not be called; with the round-1 mapping it must be."""
     calls = [0]
     orig_mlp, orig_jnp = T.mlp, T.jnp
     proxy = _JnpLibmTanh()
@@ -445,8 +546,10 @@ def cpp_arithmetic():
             yield calls
     finally:
         T.mlp, T.jnp = orig_mlp, orig_jnp
-    if calls[0] and not proxy.calls:
+    if calls[0] and not map2 and not proxy.calls:
         raise RuntimeError("the op-by-op evaluation did not use libm's tanh in the output mapping (twin.jnp.tanh)")
+    if map2 and proxy.calls:
+        raise RuntimeError("the round-2 output mapping (map2) called tanh (twin.jnp.tanh): SPEC section 12 has none")
 
 
 def teacher_forcing(su, opts, params, tr, tol_rho=None, tol_qep=None, max_op=40):
@@ -461,6 +564,7 @@ def teacher_forcing(su, opts, params, tr, tol_rho=None, tol_qep=None, max_op=40)
     key = dataclasses.replace(opts, a_const=0.0, s2_const=0.0)
     dv = (jnp.float64(opts.a_const), jnp.float64(opts.s2_const))
     grid = su.grid
+    map2 = bool(key.map2 and key.dose == "net")   # the round-2 mapping of the network (no tanh; SPEC section 12)
 
     def pos_vec(info):   # the per-step positivity diagnostics of SPEC section 11 (empty without positivity)
         if not key.positivity:
@@ -484,7 +588,7 @@ def teacher_forcing(su, opts, params, tr, tol_rho=None, tol_qep=None, max_op=40)
     if tol_rho is not None:
         bad = np.nonzero((err[:, 0] > tol_rho) | (err[:, 1:].max(axis=1) > tol_qep))[0]
         for i in bad[:max_op]:
-            with cpp_arithmetic() as calls:
+            with cpp_arithmetic(map2) as calls:
                 S_i = T.State(*[jnp.asarray(v) for v in S_in[i]])
                 S_o, info_o = T._step(S_i, jnp.float64(tr["dt"][i]), su.consts, params, dv, int(tr["steps"][i]), grid,
                                       key, "stats")
@@ -522,7 +626,7 @@ def teacher_forcing(su, opts, params, tr, tol_rho=None, tol_qep=None, max_op=40)
     # -O2 does not either; the network as ldo1d::Net::eval); under jit the FMA can leave a round-off-level anti-diffusive
     # flux where the C++ has an exact 0, and the FCT factor of such a face jumps between 1 and 0 (no effect on the
     # state: alpha A stays at round-off level)
-    with cpp_arithmetic() as calls:
+    with cpp_arithmetic(map2) as calls:
         S_last = T.State(*[jnp.asarray(v) for v in S_in[-1]])
         _, info_e = T._step(S_last, jnp.float64(tr["dt"][K - 1]), su.consts, params, dv, int(tr["steps"][K - 1]), grid,
                             key, "diag")
@@ -533,7 +637,23 @@ def teacher_forcing(su, opts, params, tr, tol_rho=None, tol_qep=None, max_op=40)
     return dict(K=K, step_err=err.max(axis=0), step_err_median=float(np.median(err.max(axis=1))),
                 worst_step=int(np.argmax(err.max(axis=1))), dt_err=dt_err, dump_last=dumps[-1], dump_op=dump_op,
                 dt_bitwise=int(np.sum(dt_rule == tr["dt"][:K])), fma_steps=fma_steps,
-                step_err_jit=err_jit.max(axis=0), pos=pos)
+                step_err_jit=err_jit.max(axis=0), pos=pos, s2_range=s2_range_stats(dumps))
+
+
+def s2_range_stats(dumps):
+    """Where the dispersion coefficients s2 of a run lie relative to the corner s2_c = 0.75 (1 - x0^2) of the round-1
+    range (SPEC section 12), from per-face dump records (any leading shape): faces clearly beyond the corner
+    (s2 > s2_c + 1e-9 (1 - x0^2): above the round-off of the jitted twin, whose s2 at the corner can differ from this
+    recomputation by an ulp), the steps (leading index) with such a face, and the largest and smallest s2 / (1 - x0^2)
+    (faces with 1 - x0^2 > 1e-12; the cap is 1.45, the corner 0.75)."""
+    D = np.asarray(dumps)
+    x0, s2 = D[..., T.DUMP_FIELDS.index("x0")], D[..., T.DUMP_FIELDS.index("s2")]
+    n = 1.0 - x0 * x0
+    beyond = s2 > 0.75 * n + 1e-9 * n
+    ratio = (s2 / np.where(n > 1e-12, n, 1.0))[n > 1e-12]
+    return dict(beyond_faces=int(beyond.sum()), faces=int(beyond.size),
+                beyond_steps=int(beyond.reshape(beyond.shape[0], -1).any(axis=1).sum()) if beyond.ndim > 1 else None,
+                ratio_max=float(ratio.max()) if ratio.size else 0.0, ratio_min=float(ratio.min()) if ratio.size else 0.0)
 
 
 def totals(rho, q, E, dx):
@@ -634,6 +754,99 @@ def positivity_checks(c, cpp, S0, su, opts, params, S, n, info, tf):
     return res, ok
 
 
+TINY = 2.2250738585072014e-308   # smallest normal double: XLA flushes subnormal results to zero, g++ keeps them
+DUMP_NET_FIELDS = ("f", "x0", "x1", "x2", "x3", "x4", "x5", "x6", "x7", "a", "s2", "nu")   # no band edge involved
+
+
+def map2_mapping_np(c, D):
+    """The (a, s2) that the C++ dump of a part-8 case must record on every face (the last step, not a startup step),
+    recomputed in numpy from the dump's own features x0..x7 with the C++ arithmetic (no FMA): the network as
+    ldo1d::Net::eval (mlp_cpp) and the round-2 mapping (map2: a = clamp(z0, -1, 1); s2 = s2_c + n z1 (z1 >= 0) or
+    s2_c + (s2_c + 3) z1 (z1 < 0), clamped to [-3, 1.45 n]; n = 1 - x0^2, s2_c = 0.75 n), the constant control
+    (s2f = c: s2 = clamp(c n, -3, 1.45 n)) or the round-1 range (S2MAX: s2 = clamp(0.75, -3, 0.75 (1 - x0^2)));
+    a = -1 for dose=lw (SPEC section 12)."""
+    x0 = D[:, T.DUMP_FIELDS.index("x0")]
+    n = 1.0 - x0 * x0
+    if c["map2_role"] in ("random", "corner"):
+        z = np.asarray(mlp_cpp(D[:, 1:9], netio.load(c["net_file"])))
+        a = np.minimum(1.0, np.maximum(-1.0, z[:, 0]))
+        sc = 0.75 * n
+        s2 = np.where(z[:, 1] >= 0.0, sc + n * z[:, 1], sc + (sc - T.S2_LO) * z[:, 1])
+        return a, np.minimum(T.S2_CAP * n, np.maximum(T.S2_LO, s2))
+    opts = T.parse_keys(c["phys"])[0]
+    a = np.full_like(x0, -1.0)
+    if opts.s2_frontier is not None:
+        return a, np.minimum(T.S2_CAP * n, np.maximum(T.S2_LO, opts.s2_frontier * n))
+    return a, np.minimum(0.75 * (1.0 - x0 * x0), np.maximum(-3.0, opts.s2_const))
+
+
+def map2_checks(c, D_cpp, D_op, tf, near_sub):
+    """SPEC section 12 checks of a part-8 case from the C++ last-step dump D_cpp, the twin's op-by-op dump of the same
+    step D_op, the teacher forcing tf and the faces near a subnormal anti-diffusive flux (subnormal_faces). Returns
+    (results, ok dict):
+    - map2_dump_cpp: the C++ dump records the mapped (a, s2) on every face: equal bit for bit to map2_mapping_np;
+    - map2_dump_bitwise: the op-by-op twin dump equals the C++ dump bit for bit up to subnormal flush (|d| < TINY) in
+      the fields that involve no band edge (f, x0..x7, a, s2, nu), and with every face in the closed-form range of the
+      band (corner network, S2MAX, s2f=0.75: s2 = s2_c, mu_lo = x0^2, mu_hi = 1) in every field (alpha, mu_eff and
+      s2_eff except near a subnormal flux, as in part 2c); elsewhere alpha, mu_eff and s2_eff carry the round-off of
+      the band edges (the twin's band_capped bisects and takes one Newton step, the C++ band_1d has its own edge solver;
+      they agree to 6.7e-16) and are checked to 1e-10 as in part 2c;
+    - map2_beyond (random network): s2 reaches beyond the corner, s2 > s2_c, on some faces of the twin's teacher-forced
+      steps (from the C++ states; the last one is compared with the C++ dump to 1e-10), so the extended range is
+      exercised; the C++ last-step dump's count is reported."""
+    a_np, s2_np = map2_mapping_np(c, D_cpp)
+    ia, is2 = T.DUMP_FIELDS.index("a"), T.DUMP_FIELDS.index("s2")
+    res = dict(role=c["map2_role"],
+               dump_cpp_err=dict(a=float(np.max(np.abs(D_cpp[:, ia] - a_np))),
+                                 s2=float(np.max(np.abs(D_cpp[:, is2] - s2_np)))),
+               dump_cpp_bitwise=bool(np.array_equal(D_cpp[:, ia], a_np) and np.array_equal(D_cpp[:, is2], s2_np)))
+    ok = dict(map2_dump_cpp=res["dump_cpp_bitwise"])
+    fields = T.DUMP_FIELDS if c["map2_role"] in MAP2_EXACT_ROLES else DUMP_NET_FIELDS
+    idx = [T.DUMP_FIELDS.index(k) for k in fields]
+    d = np.abs(D_op[:, idx] - D_cpp[:, idx])
+    d[np.ix_(near_sub, [j for j, k in enumerate(fields) if k in ("alpha", "mu_eff", "s2_eff")])] = 0.0
+    res["op_fields"] = list(fields)
+    res["op_bitwise"] = bool(np.array_equal(D_op[:, idx], D_cpp[:, idx]))
+    res["op_subnormal"] = float(d.max())
+    ok["map2_dump_bitwise"] = bool(d.max() < TINY)
+    x0 = D_cpp[:, T.DUMP_FIELDS.index("x0")]
+    n = 1.0 - x0 * x0
+    res["cpp_beyond_last"] = int(np.sum(D_cpp[:, is2] > 0.75 * n))
+    res["cpp_ratio_max"] = float(np.max(D_cpp[:, is2][n > 1e-12] / n[n > 1e-12]))
+    res["twin_steps"] = tf["s2_range"]
+    if c["map2_role"] == "random":
+        ok["map2_beyond"] = tf["s2_range"]["beyond_faces"] > 0
+    return res, ok
+
+
+def subnormal_faces(S, dt, su, s2):
+    """Faces whose anti-diffusive flux A = ds (U_R - U_L) - (s2 / 6) B2 is subnormal in the C++ arithmetic (g++ keeps
+    subnormals; numpy too, so this is evaluated in numpy from the C++ state S before the step, with dt and the C++
+    dump's s2 per face): nonzero inputs, and |A_k| <= 0.5 s |U_R - U_L| + |s2| / 6 |B2_k| < TINY for the three
+    components, with s = max(smax, dx / dt) >= s_low >= 2 ds (lam s_eff = mu <= 1). XLA flushes subnormal results to
+    zero (SPEC section 9), so the twin can find A = 0 exactly there and skip the face (alpha = 1) where the C++ limits
+    the subnormal flux (alpha = 0 in a uniform region; toro3 lw s2f=0.85: q = 8.6e-308 ahead of the shock gives
+    Ar = -6.1e-309); through the Zalesak sums of the two adjacent cells a flushed flux can also change alpha at the two
+    neighbouring faces. alpha A is subnormal at such a face either way, so the step is the same; only the dump fields
+    alpha, mu_eff and s2_eff can differ. Returns (subnormal faces, those faces and their neighbours)."""
+    rho, q, E = (np.asarray(v, dtype=np.float64) for v in S[:3])
+    ix = T._indices(su.grid.N, su.grid.bc)
+    c0, c1, c2, c3 = (ix[k] for k in ("c0", "c1", "c2", "c3"))
+    rc = np.maximum(rho, T.RHO_MIN)                     # as rL, rR in ldo1d::advective_flux
+    u = q / rc
+    k = 0.5 * float(su.eps) * q * q / rc
+    s = np.maximum(np.maximum(np.maximum(np.abs(u[c1]), np.abs(u[c2])), T.SMALL), float(su.dx) / float(dt))
+    bound = np.zeros(len(c1))
+    for U, g in ((rc, q), (q, q * u), (E, k * u)):     # (rho, q, E) with B2 of g = (q, q u, k u)
+        bound = np.maximum(bound, 0.5 * s * np.abs(U[c2] - U[c1])
+                           + np.abs(s2) / 6.0 * np.abs(0.5 * (g[c3] - g[c2] - g[c1] + g[c0])))
+    sub = (bound > 0.0) & (bound < TINY)
+    near = sub.copy()
+    near[1:] |= sub[:-1]
+    near[:-1] |= sub[1:]
+    return sub, near
+
+
 EXT_ULPS = tuple(range(3, 17))   # extended spread: the C++ under cfl + 3 .. 16 ulp
 EXT_GTOL = (2.0, 5.0)            # and under a 2x and a 5x looser gtol
 
@@ -641,7 +854,7 @@ EXT_GTOL = (2.0, 5.0)            # and under a 2x and a 5x looser gtol
 def extended_spread(c, base, setup_cfl, workers):
     """The largest final-state change of the C++ under the extended perturbations (EXT_ULPS, EXT_GTOL), per job."""
     c0 = setup_cfl if c["cfl"] is None else c["cfl"]
-    jobs = {f"ulp{n}": [k for k in c["keys"] if not k.startswith("cfl=")] + [f"cfl={ulp_up(c0, n)!r}"]
+    jobs = {f"ulp{n}": [k for k in c["keys"] if not k.startswith("cfl=")] + [f"cfl={ulp_shift(c0, n)!r}"]
             for n in EXT_ULPS}
     for fac in EXT_GTOL:
         jobs[f"gtol{fac:g}x"] = [k for k in c["keys"] if not k.startswith("gtol=")] + [f"gtol={fac * c['gtol']:g}"]
@@ -662,7 +875,7 @@ def run_case(c, cpp, workers=3):
     # spread: the C++ under cfl + 1, + 2 ulp and under a 10x looser gtol (the twin solves the pressure systems exactly,
     # the C++ to gtol), and the twin under cfl + 1 ulp
     spreads = {j: max(relmax(cpp[j][f], base[f]) for f in FIELDS) for j in PERTURBED}
-    consts1 = su.consts._replace(cfl=jnp.float64(ulp_up(su.cfl)))
+    consts1 = su.consts._replace(cfl=jnp.float64(ulp_shift(su.cfl)))
     S1, n1, _ = T.run(S0, (consts1, su.grid), opts, params)
     r1, u1, p1 = (np.asarray(v) for v in T.primitives(S1))
     spreads["twin_ulp1"] = max(relmax(r1, r), relmax(u1, u), relmax(p1, p))
@@ -674,13 +887,19 @@ def run_case(c, cpp, workers=3):
     D_cpp = base["dump"]
     D_tw, D_op = tf["dump_last"], tf["dump_op"]
     # jit dump: every field on every face, except the alpha-dependent fields on FMA-degenerate faces (jit and op-by-op
-    # alpha differ); op-by-op dump: every field on every face
+    # alpha differ); op-by-op dump: every field on every face; in both, except the alpha-dependent fields on faces whose
+    # anti-diffusive flux is subnormal in the C++ and on their neighbours (XLA flushes subnormals: subnormal_faces)
     ialpha = [T.DUMP_FIELDS.index(k) for k in ("alpha", "mu_eff", "s2_eff")]
     degen = np.abs(D_tw[:, ialpha[0]] - D_op[:, ialpha[0]]) > TOL_DUMP
+    _, near_sub = subnormal_faces(base["trace"]["S"][-2], base["trace"]["dt"][-2], su,
+                                  D_cpp[:, T.DUMP_FIELDS.index("s2")])
     diff = np.abs(D_tw - D_cpp)
-    diff[np.ix_(degen, ialpha)] = 0.0
+    diff[np.ix_(degen | near_sub, ialpha)] = 0.0
     dump_err = diff.max(axis=0)
-    dump_err_op = np.abs(D_op - D_cpp).max(axis=0)
+    diff_op = np.abs(D_op - D_cpp)
+    dump_sub = int(np.sum(near_sub & (diff_op[:, ialpha[0]] > TOL_DUMP)))   # faces where the exemption mattered
+    diff_op[np.ix_(near_sub, ialpha)] = 0.0
+    dump_err_op = diff_op.max(axis=0)
     # checks
     dfin = max(fin)
     tol_fin = max(TOL_FINAL, CHAOS_FACTOR * spread)
@@ -713,6 +932,10 @@ def run_case(c, cpp, workers=3):
     if c.get("pos"):   # SPEC section 11 (part 7)
         pos_res, pos_ok = positivity_checks(c, cpp, S0, su, opts, params, S, n, info, tf)
         ok.update(pos_ok)
+    map2_res = None
+    if c.get("map2_role"):   # SPEC section 12 (part 8)
+        map2_res, map2_ok = map2_checks(c, D_cpp, D_op, tf, near_sub)
+        ok.update(map2_ok)
     res = dict(label=c["label"], test=c["test"], N=c["N"], fix=c["fix"], gtol=c["gtol"], keys=" ".join(c["keys"]),
                steps_cpp=base["steps"], steps_twin=n, steps_twin_ulp=n1,
                steps_cpp_perturbed={j: cpp[j]["steps"] for j in PERTURBED}, spreads=spreads,
@@ -726,6 +949,7 @@ def run_case(c, cpp, workers=3):
                dump_field=T.DUMP_FIELDS[int(np.argmax(dump_err))],
                dump_err_op=dict(zip(T.DUMP_FIELDS, map(float, dump_err_op))), dump_max_op=float(dump_err_op.max()),
                dump_bitwise_op=bool(np.array_equal(D_op, D_cpp)), dump_fma_faces=int(degen.sum()),
+               dump_subnormal_faces=dump_sub,
                solver=base.get("solver", ""), capped=base.get("capped", 0), relres=base.get("relres", 0.0),
                dom_faces_cpp=dom_cpp, dom_faces_twin=dom_twin, guard_steps_cpp=base.get("guard_steps", 0),
                guard_steps_twin=info["guard_steps"], max_mach=info["max_mach"],
@@ -736,7 +960,10 @@ def run_case(c, cpp, workers=3):
                diag_twin=dict(mean_a=info["mean_a"], mean_s2=info["mean_s2"], below=info["below_frac"],
                               limited=info["limited_frac"], viol_joint=info["viol_joint"], fct_viol=info["fct_viol"],
                               clip_p=info["clip_p"]),
-               pos=pos_res, ok=ok, passed=all(ok.values()))
+               pos=pos_res, map2=map2_res, ok=ok, passed=all(ok.values()))
+    if c.get("keep_states"):   # final states for comparisons between cases (part 8); not written to the JSON file
+        res["_states"] = dict(cpp={f: np.asarray(base[f]) for f in FIELDS}, twin=dict(zip(FIELDS, (r, u, p))))
+        res["map2_group"], res["map2_role"] = c["map2_group"], c["map2_role"]
     return res
 
 
@@ -748,6 +975,9 @@ def fma_note(r):
     if r["fma_steps"]:
         note += (f"  (FMA-degenerate steps {r['fma_steps']}: jit error q {r['step_err_jit']['q']:.1e}, E "
                  f"{r['step_err_jit']['E']:.1e}; op by op q {r['step_err']['q']:.1e})")
+    if r.get("dump_subnormal_faces"):
+        note += (f"  (dump: alpha differs at {r['dump_subnormal_faces']} face(s) next to a subnormal anti-diffusive flux "
+                 f"of the C++, which XLA flushes to zero; alpha, mu_eff, s2_eff not compared there)")
     return note
 
 
@@ -811,6 +1041,8 @@ def run_cases(cases, title, workers):
     print_diag_table(rows)
     if any(r["pos"] is not None for r in rows):
         print_pos_table(rows)
+    if any(r.get("map2") is not None for r in rows):
+        print_map2_table(rows)
     return rows
 
 
@@ -871,6 +1103,75 @@ def print_pos_table(rows):
             q = p["paper"]
             print(f"  {r['label']}: the same case with prelax=0 (C++, default GMRES settings): "
                   f"{'finite' if q['finite'] else 'NON-FINITE'} after {q['steps']} steps (reported)")
+
+
+def print_map2_table(rows):
+    """Part 8 (SPEC section 12): the mapping recorded by the C++ dump, the op-by-op bit identity and the s2 range."""
+    rows = [r for r in rows if r.get("map2")]
+    if not rows:
+        return
+    w = max([38] + [len(r["label"]) for r in rows])
+    print("  output mapping (SPEC section 12): C++ last-step dump (a, s2) vs the mapping recomputed in numpy from the "
+          "dump's features (network as ldo1d::Net::eval; '=' bitwise, checked) | op-by-op twin dump vs C++ dump, "
+          "fields without band edges (f, x0..x7, a, s2, nu) or, on the closed-form cases (corner, s2max, s2f075), every "
+          "field ('=' bitwise; else the largest difference, checked < 2.2e-308: subnormal flush) | faces with s2 > "
+          "s2_c = 0.75 (1 - x0^2): C++ last step, twin over every teacher-forced step (faces beyond / all, steps with "
+          "one; checked > 0 for the random network) | s2 / (1 - x0^2) over those steps (corner 0.75, cap 1.45)")
+    for r in rows:
+        m = r["map2"]
+        t = m["twin_steps"]
+        dc = "=" if m["dump_cpp_bitwise"] else f"a {m['dump_cpp_err']['a']:.1e} s2 {m['dump_cpp_err']['s2']:.1e}"
+        op = "=" if m["op_bitwise"] else f"{m['op_subnormal']:.1e}"
+        sel = "all" if len(m["op_fields"]) == len(T.DUMP_FIELDS) else "net"
+        print(f"  {r['label']:{w}s} {m['role']:7s} | C++ dump {dc:>5s} | op {sel} {op:>8s} | beyond corner: C++ "
+              f"{m['cpp_beyond_last']:3d}/{r['N'] + 1}, twin {t['beyond_faces']:6d}/{t['faces']:<7d} "
+              f"({t['beyond_steps']:4d} steps) | s2/n in [{t['ratio_min']:+.3f}, {t['ratio_max']:+.3f}]")
+
+
+def s2max_equivalence(rows):
+    """Part 8 (SPEC section 12): the corner network (map2) and s2f=0.75 against S2MAX (dose=lw s2=0.75) of the same
+    test, in both implementations. The three are the same operator up to round-off (s_eff = x0^2 / lam against
+    s_of_level(-1) = smax - (smax - lam smax^2)), so on a sensitive run the difference grows like a round-off
+    perturbation: final rho, u, p (max |X - S2MAX| / max |S2MAX| over the fields) within the spread rule of part 2a,
+    max(1e-9, 10 spread) with spread the larger of the two cases' spreads (the extended ones where computed), and equal
+    step counts where that tolerance is 1e-9 (not chaotic)."""
+    groups = {}
+    for r in rows:
+        if r.get("map2_role"):
+            groups.setdefault(tuple(r["map2_group"]), {})[r["map2_role"]] = r
+    out = []
+    for d in groups.values():
+        ref = d.get("s2max")
+        for role in ("corner", "s2f075"):
+            x = d.get(role)
+            if ref is None or x is None:
+                continue
+            diff = {who: max(relmax(x["_states"][who][f], ref["_states"][who][f]) for f in FIELDS)
+                    for who in ("cpp", "twin")}
+            spread = max(max(v for v in (s["spread"], s["spread_ext"]) if v is not None) for s in (x, ref))
+            tol = max(TOL_FINAL, CHAOS_FACTOR * spread)
+            steps = dict(cpp=[x["steps_cpp"], ref["steps_cpp"]], twin=[x["steps_twin"], ref["steps_twin"]])
+            steps_ok = tol > TOL_FINAL or all(a == b for a, b in steps.values())
+            out.append(dict(label=x["label"], ref=ref["label"], role=role, diff_cpp=diff["cpp"], diff_twin=diff["twin"],
+                            spread=spread, tol=tol, steps=steps,
+                            passed=bool(max(diff.values()) <= tol and steps_ok)))
+    print("\n  S2MAX to round-off (SPEC section 12): the corner network (map2, init_lw biases (-1, 0), zero output "
+          "weights) and dose=lw s2f=0.75 against dose=lw s2=0.75 on the same test; final rho, u, p, max over the fields "
+          "of max |X - S2MAX| / max |S2MAX|, C++ / twin; checked <= max(1e-9, 10 spread) (spread: the larger of the "
+          "two cases'), equal step counts where that is 1e-9")
+    w = max([38] + [len(o["label"]) for o in out])
+    for o in out:
+        print(f"  {o['label']:{w}s} vs S2MAX: C++ {o['diff_cpp']:8.1e}, twin {o['diff_twin']:8.1e} (spread "
+              f"{o['spread']:.1e}, tol {o['tol']:.0e}); steps C++ {o['steps']['cpp'][0]}/{o['steps']['cpp'][1]}, twin "
+              f"{o['steps']['twin'][0]}/{o['steps']['twin'][1]}: {'PASS' if o['passed'] else 'FAIL'}")
+    for role in ("corner", "s2f075"):
+        rr = [o for o in out if o["role"] == role]
+        if rr:
+            print(f"  {role}: {len(rr)} tests, max difference to S2MAX: C++ {max(o['diff_cpp'] for o in rr):.1e}, "
+                  f"twin {max(o['diff_twin'] for o in rr):.1e}; on the runs with tolerance 1e-9 (not chaotic): C++ "
+                  f"{max([o['diff_cpp'] for o in rr if o['tol'] == TOL_FINAL] + [0.0]):.1e}, twin "
+                  f"{max([o['diff_twin'] for o in rr if o['tol'] == TOL_FINAL] + [0.0]):.1e}")
+    return dict(rows=out, passed=all(o["passed"] for o in out))
 
 
 def leblanc_case():
@@ -1133,23 +1434,68 @@ GRAD_RP = dict(rL=1.0, uL=-2.8, pL=0.4, rR=0.8, uR=3.1, pR=0.3)   # SPEC section
 # rho) and section 11 (the round-2 host on the asymmetric flooring problem, full T, loss of rho, p and q; the paper's
 # method alone on the same problem in addition: with prelax=1 no final pressure is on the floored branch, so only this
 # run differentiates through V_mod^{-1})
-GRAD_PROBLEMS = (("sod", "sod", {}, "HOST_FIX", 30, "rho"), ("smooth", "smooth", {}, "HOST_FIX", 30, "rho"),
-                 ("rp asym", "rp", GRAD_RP, "HOST_FIX2", None, "rho,p,q"),
-                 ("rp asym prelax=0", "rp", GRAD_RP, "HOST_FIX2_PAPER", None, "rho,p,q"))
+# SPEC section 12 (part 8): the round-2 mapping (map2) with the round-2 host, on the asymmetric flooring problem with
+# output biases (-0.9, 0.3) and on sod with output biases (-0.5, 0.3): unsaturated levels and s2 ~ 1.05 (1 - x0^2), beyond
+# the corner on every face after startup, where mu_min comes from the edge solver of bands_jax.band_capped and its
+# implicit derivative
+GRAD_NET = dict(seed=0)                                  # netio.init_lw(seed=0): output biases (-2.5, 0), gain 0.05
+GRAD_NET_BEYOND = dict(seed=0, out_bias=(-0.5, 0.3))     # the same small output weights (gain 0.05)
+GRAD_NET_FLOOR = dict(seed=0, out_bias=(-0.9, 0.3))      # rp asym map2: a ~ -0.9, s2 ~ 1.05 (1 - x0^2)
+MAP2_OPTS = dict(map2=True)
+# (..., Opts overrides, netio.init_lw keywords). Under map2 the network of part 5 (z ~ (-2.5, 0): a = -1, s2 within
+# 0.70 .. 0.76 (1 - x0^2)) floors only 2 cells of rp asym (round-1 mapping: 177) and relaxes none, and output biases
+# (-0.5, 0.3) floor 2 as well; (-0.9, 0.3) floors 29 (8 floored final pressures, 8 relaxed cells) with s2 beyond the
+# corner on every face and an unsaturated level, so the map2 case on the flooring problem uses that network
+GRAD_PROBLEMS = (("sod", "sod", {}, "HOST_FIX", 30, "rho", {}, GRAD_NET),
+                 ("smooth", "smooth", {}, "HOST_FIX", 30, "rho", {}, GRAD_NET),
+                 ("rp asym", "rp", GRAD_RP, "HOST_FIX2", None, "rho,p,q", {}, GRAD_NET),
+                 ("rp asym prelax=0", "rp", GRAD_RP, "HOST_FIX2_PAPER", None, "rho,p,q", {}, GRAD_NET),
+                 ("rp asym map2", "rp", GRAD_RP, "HOST_FIX2", None, "rho,p,q", MAP2_OPTS, GRAD_NET_FLOOR),
+                 ("sod map2", "sod", {}, "HOST_FIX2", 30, "rho", MAP2_OPTS, GRAD_NET_BEYOND))
+
+
+def rollout_dumps(params, S0, su, opts, dts):
+    """The per-face dump records of every active step of a rollout with the dt sequence dts (frozen, as in the
+    gradient check), shape (steps, N+1, 15): where the faces' (a, s2) lie."""
+    key = dataclasses.replace(opts, a_const=0.0, s2_const=0.0)
+    dv = (jnp.float64(opts.a_const), jnp.float64(opts.s2_const))
+    d = np.asarray(dts)
+    d = jnp.asarray(d[d > 0.0])
+
+    def run(p, S):
+        def body(carry, dt):
+            S, k = carry
+            S1, info = T._step(S, dt, su.consts, p, dv, k, su.grid, key, "diag")
+            return (S1, k + 1), T._dump(info, su.grid.N)
+        return jax.lax.scan(body, (S, jnp.zeros((), dtype=jnp.int64)), d)[1]
+    return np.asarray(jax.jit(run)(params, S0))
+
+
+def map2_face_stats(D, startup):
+    """Where a map2 rollout's faces lie (after the startup steps): the fraction with s2 beyond the corner (mu_min from
+    the edge solver), with the upper edge from the edge solver too (s2 > s2_lf_max(x0) = 1.5 (1/x0 - 1)), and with an
+    unsaturated level (|a| < 1, where d a / d z0 = 1)."""
+    D = D[startup:]
+    x0, s2, a = (D[..., T.DUMP_FIELDS.index(k)] for k in ("x0", "s2", "a"))
+    st = s2_range_stats(D)
+    lf_hi = 1.5 * (1.0 / np.where(x0 > 0.0, x0, 1.0) - 1.0)
+    return dict(beyond=st["beyond_faces"] / st["faces"], hi_edge=float(np.mean((x0 > 0.0) & (s2 > lf_hi))),
+                unsaturated=float(np.mean(np.abs(a) < 1.0)), ratio_min=st["ratio_min"], ratio_max=st["ratio_max"])
 
 
 def gradient_check(n_dir=5, N=50, hs=(1e-3, 1e-4, 1e-5, 1e-6)):
     out, probs = [], []
-    for label, test, over, host, n_steps, loss_vars in GRAD_PROBLEMS:
+    for label, test, over, host, n_steps, loss_vars, extra_opts, net in GRAD_PROBLEMS:
         S0, su = T.init_test(test, N, **over)
         # the AD machinery is checked with the pad 1e-10 (where the derivative of the Zalesak ratios is exact on these
         # runs); the default pad 1e-6 trades a bias of up to 3e-2 relative here for correct gradients on FCT-active runs
         # (projected check below), reported per direction
         hostd = getattr(T, host)
-        opts = T.Opts(dose="net", fct_grad_delta=1e-10, **hostd)
-        opts_d = T.Opts(dose="net", **hostd)
-        p0 = T.as_params(netio.init_lw(seed=0))
-        prob = dict(label=label, test=test, over=over, host=host, N=N, loss_vars=loss_vars, checks={})
+        opts = T.Opts(dose="net", fct_grad_delta=1e-10, **hostd, **extra_opts)
+        opts_d = T.Opts(dose="net", **hostd, **extra_opts)
+        p0 = T.as_params(netio.init_lw(**net))
+        prob = dict(label=label, test=test, over=over, host=host, N=N, loss_vars=loss_vars, map2=opts.map2, net=net,
+                    checks={})
         if n_steps is None:   # full T (SPEC section 11): the steps of run(), a margin of 2 (masked steps)
             _, n_run, rinfo = T.run(S0, su, opts, p0)
             n_steps = n_run + 2
@@ -1160,6 +1506,10 @@ def gradient_check(n_dir=5, N=50, hs=(1e-3, 1e-4, 1e-5, 1e-6)):
         if "run_steps" in prob:   # the rollout replays run(): it reaches T in the same number of steps
             prob["checks"]["full_T"] = bool(T.reached(t_end, su.consts)) and int(k_end) == prob["run_steps"]
         prob.update(steps=int(k_end), t=float(t_end))
+        if opts.map2:   # SPEC section 12: where the faces lie (checked: s2 beyond the corner on most faces, so that
+            # mu_min comes from the edge solver of band_capped and its implicit derivative)
+            prob["faces"] = map2_face_stats(rollout_dumps(p0, S0, su, opts, dts), opts.startup)
+            prob["checks"]["beyond_corner"] = prob["faces"]["beyond"] >= 0.5
         probs.append(prob)
 
         def loss_of(S):
@@ -1178,6 +1528,8 @@ def gradient_check(n_dir=5, N=50, hs=(1e-3, 1e-4, 1e-5, 1e-6)):
         jvp_j = jax.jit(lambda p, v: jax.jvp(loss, (p,), (v,)))
         grad = jax.jit(jax.grad(loss))(p0)            # reverse mode (what training uses)
         gnorm = math.sqrt(sum(float(jnp.sum(gW * gW) + jnp.sum(gb * gb)) for gW, gb in grad))
+        prob["checks"]["grad_finite"] = bool(all(np.all(np.isfinite(np.asarray(x)))
+                                                 for x in jax.tree_util.tree_leaves(grad)))
         # plain AD through the Zalesak ratios (fct_grad='exact', informational) and the default pad 1e-6 (reported)
         loss_x = mkloss(dataclasses.replace(opts, fct_grad="exact"))
         jvp_x = jax.jit(lambda p, v: jax.jvp(loss_x, (p,), (v,)))
@@ -1211,18 +1563,27 @@ def gradient_check(n_dir=5, N=50, hs=(1e-3, 1e-4, 1e-5, 1e-6)):
                             jvp_default_pad=dLd, rel_default_pad=min(abs(fd[h] - dLd) for h in hs) / max(abs(dL), 1e-300),
                             passed=bool((ok or outlier_ok) and rev <= 1e-10), outlier=bool(outlier_ok)))
     proj = projected_gradient_check()
+    band = band_grad_check()
     print(f"\n== 5. gradient check: jvp vs central differences (frozen dt), dose net init_lw, N={N}, 5 random unit "
           f"directions; AD machinery with fct_grad_delta = 1e-10, the default pad 1e-6 reported (its bias of up to "
           f"~1e-3 here is the price of correct gradients on FCT-active runs, projected check). sod, smooth: host fix, "
           f"30 steps, loss mean((rho - rho0)^2); rp asym (SPEC section 11: rp rL=1 uL=-2.8 pL=0.4 rR=0.8 uR=3.1 "
           f"pR=0.3, full T, loss mean((rho - rho0)^2) + mean((p - p0)^2) + mean((q - q0)^2)): round-2 host, and the "
-          f"paper's method alone (prelax=0) ==")
+          f"paper's method alone (prelax=0); with the round-2 mapping map2 (SPEC section 12) and the round-2 host: rp "
+          f"asym map2 (output biases (-0.9, 0.3)) and sod map2 (30 steps, output biases (-0.5, 0.3)), s2 beyond the "
+          f"corner ==")
     for p in probs:
         if "run_steps" in p:
             print(f"  {p['label']} ({p['host']}, {p['steps']} steps, t = {p['t']:.6f}): floored cells of the solves "
                   f"{p['pos_floored_solve']} (checked > 0), of the final pressures {p['pos_floored_final']}, relaxed "
                   f"cells {p['pos_relax_cells']} (energy {p['pos_relax_energy']:.3e}); the rollout reaches T in the "
                   f"steps of run(): {p['checks']['full_T']}")
+        if "faces" in p:
+            f = p["faces"]
+            print(f"  {p['label']} (map2, init_lw {p['net']}): faces after startup with s2 beyond the corner (mu_min "
+                  f"from the edge solver) {f['beyond']:.3f}{' (checked >= 0.5)' if 'beyond_corner' in p['checks'] else ''}"
+                  f", with mu_max from the edge solver {f['hi_edge']:.3f}, with |a| < 1 {f['unsaturated']:.3f}; s2 / (1 - "
+                  f"x0^2) in [{f['ratio_min']:+.3f}, {f['ratio_max']:+.3f}]")
     w = max(len(r["test"]) for r in out)
     for r in out:
         print(f"  {r['test']:{w}s} dir {r['direction']}: jvp {r['jvp']:+.6e}  rel err " +
@@ -1236,10 +1597,121 @@ def gradient_check(n_dir=5, N=50, hs=(1e-3, 1e-4, 1e-5, 1e-6)):
               f"robust FD: fct_grad_delta={r['delta']:g}: |AD - FD| / |FD| = {r['rel']:.3f}, cos = {r['cos']:.5f}, "
               f"|g| = {r['gnorm']:.2e}{'' if r['checked'] else ' (informational)'}"
               f"{'' if not r['checked'] else ('  PASS' if r['passed'] else '  FAIL')}")
+    print_band_grad(band)
     return dict(rows=out, problems=probs, worst_rel=worst, worst_rev=max(r["rel_reverse"] for r in out),
-                projected=proj["rows"], n_outliers=sum(r["outlier"] for r in out),
+                projected=proj["rows"], n_outliers=sum(r["outlier"] for r in out), band_capped=band,
                 passed=(all(r["passed"] for r in out) and all(all(p["checks"].values()) for p in probs)
-                        and all(r["passed"] for r in proj["rows"] if r["checked"])))
+                        and all(r["passed"] for r in proj["rows"] if r["checked"]) and band["passed"]))
+
+
+def band_grad_check(N=50, n_steps=30):
+    """SPEC section 12, twin: the derivatives of bands_jax.band_capped (x0, s2) -> (mu_lo, mu_hi) on the round-2 range
+    s2 in [-3, 1.45 n], n = 1 - x0^2, in forward (jacfwd) and reverse (jacrev) mode. Where a closed form applies
+    (mu_lo = x0^2 for s2 in the Lax-Wendroff range [s2_lw_min, 0.75 n], mu_hi = 1 in the Lax-Friedrichs range
+    [s2_lf_min, 1.5 (1/x0 - 1)]) the edge solver still runs, on a masked branch (at s2 = 0), and jnp.where discards
+    it: in reverse mode its derivative is multiplied by a zero cotangent, so a non-finite derivative there (e.g. the
+    infinite derivative of sqrt at a zero discriminant in psi) would turn the whole gradient into NaN. Checked: every
+    derivative finite in both modes; the closed form's derivatives (d mu_lo / d x0 = 2 x0, d mu_lo / d s2 = 0;
+    d mu_hi = 0) bit for bit where it applies; forward = reverse mode to 1e-12 elsewhere. Reported: the edge solver's
+    derivatives against float64 central differences (best of h = 1e-6, 1e-7, relative to max(|d|, 1); stencils that
+    cross a closed-form boundary are left out; the float64 differences are limited by round-off near x0 = 1: against a
+    40-digit reference (mpmath bisection of Psi), the 92 edge-solver derivatives at x0 in [1e-3, 0.999] agree to 1.3e-10
+    in s2 and 1.6e-11 in x0). Then the gradient of the map2
+    training loss (sod, N = 50, 30 steps, round-2 host, loss of rho) at networks whose faces all lie in the closed-form
+    range: the corner network (CORNER2, every face at s2 = s2_c) and output biases (-0.5, -0.3) with zero output
+    weights (below the corner): finite."""
+    import bands_jax as BJ
+    xs = (1e-12, 1e-6, 1e-3, 0.05, 0.2, 0.4, 0.6, 0.8, 0.9, 0.95, 0.99, 0.999, 1.0)
+    pts = []
+    for x0 in xs:
+        n = 1.0 - x0 * x0
+        s2s = [-3.0, -1.5, -0.5, 0.0] + [c * n for c in (0.3, 0.75, 0.75 + 1e-6, 0.76, 0.8, 1.0, 1.2, 1.45)]
+        lf_max = 1.5 * (1.0 / x0 - 1.0)
+        if -3.0 <= lf_max <= 1.45 * n:   # the Lax-Friedrichs boundary of mu_hi inside the range
+            s2s += [lf_max, lf_max * (1.0 + 1e-6) + 1e-9]
+        pts += [(x0, s2) for s2 in s2s if -3.0 <= s2 <= 1.45 * n]
+    x0a, s2a = (jnp.asarray(np.array(v, dtype=np.float64)) for v in zip(*pts))
+
+    def f(x0, s2):
+        lo, hi = BJ.band_capped(x0, s2)
+        return jnp.stack([lo, hi])
+    val = np.asarray(jax.jit(jax.vmap(f))(x0a, s2a))
+    jf = np.stack([np.asarray(v) for v in jax.jit(jax.vmap(jax.jacfwd(f, argnums=(0, 1))))(x0a, s2a)], axis=-1)
+    jr = np.stack([np.asarray(v) for v in jax.jit(jax.vmap(jax.jacrev(f, argnums=(0, 1))))(x0a, s2a)], axis=-1)
+    x0n, s2n = np.asarray(x0a), np.asarray(s2a)   # jf, jr: (points, edge lo|hi, d x0|d s2)
+    lw = np.asarray((s2a >= BJ.s2_lw_min(x0a)) & (s2a <= BJ.s2_lw_max(x0a)))
+    lf = np.asarray((s2a >= BJ.s2_lf_min(x0a)) & (s2a <= BJ.s2_lf_max(x0a)))
+    finite = dict(fwd=bool(np.all(np.isfinite(jf))), rev=bool(np.all(np.isfinite(jr))),
+                  fwd_masked=bool(np.all(np.isfinite(jf[lw, 0])) and np.all(np.isfinite(jf[lf, 1]))),
+                  rev_masked=bool(np.all(np.isfinite(jr[lw, 0])) and np.all(np.isfinite(jr[lf, 1]))))
+    closed = bool(all(np.array_equal(J[lw, 0, 0], 2.0 * x0n[lw]) and np.all(J[lw, 0, 1] == 0.0)
+                      and np.all(J[lf, 1] == 0.0) for J in (jf, jr)))
+    edge = np.stack([~lw, ~lf], axis=1)          # (points, edge): the edge solver's value is used
+    fwd_rev = float(np.max(np.abs(jf - jr)[edge] / np.maximum(np.abs(jf)[edge], 1.0))) if edge.any() else 0.0
+    # the edge solver against central differences, where it is used and the whole stencil stays in (0, 1] on the same
+    # side of the closed-form boundaries
+    vf = jax.jit(jax.vmap(f))
+    mask0 = np.stack([lw, lf], axis=1)
+    fd_err = dict(x0=0.0, s2=0.0)
+    for k, name in enumerate(("x0", "s2")):
+        errs = []
+        for rel_h in (1e-6, 1e-7):   # the best of two step sizes per point (truncation vs round-off)
+            h = rel_h * np.maximum(x0n, 1e-3) if k == 0 else np.full_like(s2n, rel_h)
+            xp, xm = (x0n + h, x0n - h) if k == 0 else (x0n, x0n)
+            sp, sm = (s2n, s2n) if k == 0 else (s2n + h, s2n - h)
+            ok_pts = (xp <= 1.0) & (xm > 0.0)
+            xp = np.minimum(xp, 1.0)
+            fd = (np.asarray(vf(jnp.asarray(xp), jnp.asarray(sp))) - np.asarray(vf(jnp.asarray(xm), jnp.asarray(sm)))) \
+                / (2.0 * h)[:, None]
+            same = np.all(f_mask(BJ, xp, sp) == mask0, axis=1) & np.all(f_mask(BJ, xm, sm) == mask0, axis=1)
+            e = np.abs(jf[..., k] - fd) / np.maximum(np.abs(fd), 1.0)   # O(1) derivatives: relative to max(|d|, 1)
+            errs.append(np.where(edge & (same & ok_pts)[:, None], e, np.inf))
+        best = np.minimum(*errs)
+        if np.isfinite(best).any():
+            fd_err[name] = float(np.max(best[np.isfinite(best)]))
+    # the map2 training loss at networks with every face in the closed-form range
+    S0, su = T.init_test("sod", N)
+    opts = T.Opts(dose="net", map2=True, **T.HOST_FIX2)
+    losses = {}
+    for name, kw in (("corner", CORNER2), ("below", dict(out_bias=(-0.5, -0.3), out_gain=0.0))):
+        p0 = T.as_params(netio.init_lw(**kw))
+
+        def loss(p):
+            S, _, _ = T.rollout(p, S0, su.consts, su.grid, opts, n_steps)
+            return jnp.mean((S.rho - S0.rho) ** 2)
+        g = jax.jit(jax.grad(loss))(p0)
+        leaves = [np.asarray(x) for x in jax.tree_util.tree_leaves(g)]
+        D = rollout_dumps(p0, S0, su, opts, T.rollout(p0, S0, su.consts, su.grid, opts, n_steps, return_dts=True)[3])
+        losses[name] = dict(finite=bool(all(np.all(np.isfinite(x)) for x in leaves)),
+                            norm=float(math.sqrt(sum(float(np.sum(x * x)) for x in leaves))),
+                            faces=map2_face_stats(D, opts.startup))
+    passed = all(finite.values()) and closed and fwd_rev <= 1e-12 and all(v["finite"] for v in losses.values())
+    return dict(points=len(pts), closed_lo=int(lw.sum()), closed_hi=int(lf.sum()), finite=finite, closed_exact=closed,
+                fwd_rev=fwd_rev, fd_err=fd_err, value_range=[float(val.min()), float(val.max())], losses=losses,
+                passed=bool(passed))
+
+
+def f_mask(BJ, x0, s2):
+    """Which closed forms of band_capped apply at (x0, s2): (lw, lf) per point."""
+    x0, s2 = jnp.asarray(x0), jnp.asarray(s2)
+    return np.stack([np.asarray((s2 >= BJ.s2_lw_min(x0)) & (s2 <= BJ.s2_lw_max(x0))),
+                     np.asarray((s2 >= BJ.s2_lf_min(x0)) & (s2 <= BJ.s2_lf_max(x0)))], axis=1)
+
+
+def print_band_grad(b):
+    f = b["finite"]
+    print(f"  band_capped derivatives (SPEC section 12; {b['points']} points (x0, s2), x0 in [1e-12, 1], s2 in [-3, 1.45 "
+          f"(1 - x0^2)]; closed form of mu_lo at {b['closed_lo']}, of mu_hi at {b['closed_hi']}): finite in forward / "
+          f"reverse mode {f['fwd']}/{f['rev']}, where the closed form applies (masked edge-solver branches) "
+          f"{f['fwd_masked']}/{f['rev_masked']}; the closed form's derivatives bit for bit {b['closed_exact']}; "
+          f"forward vs reverse mode on the edge solver {b['fwd_rev']:.1e} (checked <= 1e-12); edge solver vs central "
+          f"differences: d/d x0 {b['fd_err']['x0']:.1e}, d/d s2 {b['fd_err']['s2']:.1e} (reported)")
+    for name, v in b["losses"].items():
+        fs = v["faces"]
+        print(f"  map2 loss gradient (sod N=50, 30 steps, round-2 host) at the {name} network (faces beyond the corner "
+              f"{fs['beyond']:.3f}, with mu_max from the edge solver {fs['hi_edge']:.3f}): finite {v['finite']}, "
+              f"|g| = {v['norm']:.3e}")
+    print(f"  band_capped derivative check: {'PASS' if b['passed'] else 'FAIL'}")
 
 
 def projected_gradient_check(n_dir=20, N=200, hs=(1e-3, 3e-4, 1e-4, 3e-5, 1e-5, 3e-6, 1e-6)):
@@ -1366,8 +1838,9 @@ def main():
     ups = sel(upstream_list(nets)) if "upstream" not in skip else []
     poss = sel(pos_list(nets)) if "pos" not in skip else []
     leblanc = sel([leblanc_case()]) if "pos" not in skip else []
+    maps = sel(map2_list(nets)) if "map2" not in skip else []
     tests = sorted({(c["test"], c["N"], tuple(sorted(T.parse_keys(c["phys"])[1].items())))
-                    for c in cases + ups + poss + leblanc})
+                    for c in cases + ups + poss + leblanc + maps})
     init_rows = initial_data([(t, N, dict(over)) for t, N, over in tests] + [
         ("wave", 64, dict(k=3.0, amp=0.1)), ("wave", 32, dict(k=15.0, amp=1e-6, var="u", M=2.0)),
         ("wave", 32, dict(k=7.0, amp=-1e-7, var="p", M=0.01))])
@@ -1387,6 +1860,15 @@ def main():
     if leblanc:
         res["leblanc"] = leblanc_check(args.workers)
         ok &= res["leblanc"]["passed"]
+    if maps:
+        rows = run_cases(maps, "8. output mapping on the exact joint set (SPEC section 12): map2=1 networks (random "
+                               "net1, the corner network netcorner) and the constant control s2f=<c>, with S2MAX (lw "
+                               "s2=0.75) on the same tests; round-2 host (host fix + pos=1 prelax=1)", args.workers)
+        eq = s2max_equivalence(rows)
+        for r in rows:
+            r.pop("_states", None)
+        res["map2"] = dict(cases=rows, s2max=eq)
+        ok &= all(r["passed"] for r in rows) and eq["passed"]
     if "fourier" not in skip:
         res["fourier"] = fourier_test(args.workers)
         ok &= res["fourier"]["passed"]

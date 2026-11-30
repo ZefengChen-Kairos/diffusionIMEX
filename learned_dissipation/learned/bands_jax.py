@@ -13,6 +13,9 @@ Psi is convex in mu, so the admissible mu form an interval [mu_min(nu, s2), mu_m
     s2_lf_max(nu), s2_lf_min(nu)    the s2 range where mu_max = 1
     s2_max_1d(nu)                   largest feasible s2 (upper fold; bisection), and the collapse value mu_c there
     mu_min_1d(nu, s2), mu_max_1d(nu, s2)
+    band_capped(nu, s2)             (mu_min, mu_max) for s2 in [-3, 1.45 (1 - nu^2)], the s2 range of the round-2 output
+                                    mapping (learned/SPEC.md, section 12): there mu = nu is admissible, so it brackets
+                                    both edges and the fold is not needed (about half the cost)
 
 The edges are found by bisection under stop_gradient and refined by one differentiable Newton step on Psi, whose
 derivative is the exact implicit derivative -(dPsi/dtheta) / (dPsi/dmu) at the edge (the envelope theorem gives
@@ -59,7 +62,10 @@ def psi(mu, nu, s2):
     B = 4.0 * a - 2.0 * a * a
     C = -(mu * mu / jnp.where(n2 > 0.0, n2, 1.0) + 2.0 * a - 1.0)
     disc = B * B - 4.0 * A * C
-    sq = jnp.sqrt(jnp.maximum(disc, 0.0))
+    # sqrt(max(disc, 0)) with a NaN-free derivative: where disc <= 0 the root is 0 and its derivative is taken as 0
+    # (sqrt'(0) is infinite, and inf * 0 = NaN would reach the gradient through branches that jnp.where discards)
+    pos_disc = disc > 0.0
+    sq = jnp.where(pos_disc, jnp.sqrt(jnp.where(pos_disc, disc, 1.0)), 0.0)
     q = -0.5 * (B + jnp.where(B >= 0.0, sq, -sq))
     r1 = jnp.where(A != 0.0, q / jnp.where(A != 0.0, A, 1.0), -1.0)
     r2 = jnp.where(q != 0.0, C / jnp.where(q != 0.0, q, 1.0), -1.0)
@@ -160,6 +166,27 @@ def mu_max_1d(nu, s2):
     return jnp.where(lf | feas, out, jnp.nan)
 
 
+S2_CAP_FACTOR = 1.45   # ldo1d kS2CapFactor: the round-2 mapping keeps s2 <= 1.45 (1 - nu^2)
+
+
+def band_capped(nu, s2):
+    """(mu_min, mu_max) of {Psi <= 0} for nu in (0, 1] and s2 in [-3, S2_CAP_FACTOR (1 - nu^2)] (the round-2 mapping,
+    SPEC section 12).  There mu = nu is admissible (checked on a grid of nu and s2 / (1 - nu^2) in [0.75, 1.45]: nu lies
+    inside the band), so the lower edge is bracketed by [nu^2, nu] and the upper one by [nu, 1]; closed forms in the
+    Lax-Wendroff and Lax-Friedrichs ranges, as bands1::band_1d.  Same edge solver as mu_min_1d / mu_max_1d."""
+    nu = jnp.asarray(nu, dtype=jnp.float64)
+    s2 = jnp.asarray(s2, dtype=jnp.float64)
+    nu, s2 = jnp.broadcast_arrays(nu, s2)
+    n2 = nu * nu
+    lw = (s2 >= s2_lw_min(nu)) & (s2 <= s2_lw_max(nu))
+    lf = (s2 >= s2_lf_min(nu)) & (s2 <= s2_lf_max(nu))
+    s2_lo_safe = jnp.where(lw, jnp.zeros_like(s2), s2)
+    s2_hi_safe = jnp.where(lf, jnp.zeros_like(s2), s2)
+    lo = _edge(nu, s2_lo_safe, n2, nu)
+    hi = _edge(nu, s2_hi_safe, jnp.ones_like(nu), nu)
+    return jnp.where(lw, n2, lo), jnp.where(lf, 1.0, hi)
+
+
 if __name__ == "__main__":
     import sys
     import numpy as np
@@ -186,3 +213,8 @@ if __name__ == "__main__":
     fdn = (np.asarray(mu_min_1d(nu[idx] + h, s2[idx])) - np.asarray(mu_min_1d(nu[idx] - h, s2[idx]))) / (2 * h)
     reln = np.abs(np.asarray(gn) - fdn) / np.maximum(np.abs(fdn), 1e-12)
     print(f"d mu_min / d nu vs central differences: max rel. error {reln.max():.2e}")
+    # band_capped on the round-2 s2 range against the C++ band (the table rows with s2 <= 1.45 (1 - nu^2))
+    cap = (s2 <= S2_CAP_FACTOR * (1 - nu * nu)) & (nu > 0.0) & (nu < 1.0)
+    lo_c, hi_c = (np.asarray(v) for v in jax.jit(band_capped)(nu[cap], s2[cap]))
+    print(f"band_capped on {cap.sum()} points with s2 <= {S2_CAP_FACTOR} (1 - nu^2): max |mu_min - C++| = "
+          f"{np.max(np.abs(lo_c - lo[cap])):.2e}, max |mu_max - C++| = {np.max(np.abs(hi_c - hi[cap])):.2e}")
