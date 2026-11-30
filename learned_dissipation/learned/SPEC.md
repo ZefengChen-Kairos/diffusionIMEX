@@ -1,11 +1,12 @@
-# Learned dose, round 1: specification
+# Learned dose, rounds 1 and 2: specification
 
 This file is the contract between the C++ operator (`host1d/ldo1d.hpp`, `host1d/ldo_net.hpp`, `host1d/main_ldo1d.cpp`)
 and the differentiable JAX twin (`learned/twin.py`). Both must implement exactly what is written here; the golden test
 (`learned/golden_test.py`) checks that they agree.
 
 Round 1 learns two channels per face: the dissipation level `a` and the dispersion coefficient `s2` (sigma_2).
-FCT bound relaxation is round 2. Everything learned runs on the first-order host with the host fix
+Round 2 adds pressure positivity with a floor relaxation (section 11) and the output mapping on the exact joint set
+(section 12); FCT bound relaxation is not done yet. Everything learned runs on the first-order host with the host fix
 (`ce=1 jacobi=1 warm=1 picard=3`) and its Mach guard (section 4), which is on by default with the host fix.
 
 ## 1. Face stencil and primitive values
@@ -638,7 +639,7 @@ p = 1e3 and 1e5:
 
 | problem | best c | L1(rho) / S2MAX at that c |
 |---|---|---|
-| Lax, Toro3, Toro4 | 1.1-1.25 | 0.88-0.90 |
+| Lax, Toro3, Toro4 | 1.25 (the top of the grid) | 0.88-0.92 |
 | contact | 0.95-1.0 | 0.91 |
 | smooth, cfl 0.4, N = 100 / 200 / 400 | 0.85-0.95 | 0.78 / 0.83 / 0.92 |
 | smooth, cfl 0.95 | 0.75 (the corner) | 1.00 |
@@ -666,19 +667,27 @@ Per face, with `x0 = min(nu, 1)` (feature `x[0]`) and `n = 1 - x0^2`:
     1.5 at `x0 -> 1`. So the exact band is never empty, contains `mu = x0`, and stays away from the fold, where it
     collapses to a point and `mu_min` is not differentiable.
   - In floating point the fold test is ill-conditioned near `x0 = 1`, where `s2_max_1d(x0)` and the cap both vanish
-    like `1 - x0`. `bands1::band_1d` declared the band empty below the cap for `x0` within 3.3e-15 of 1: 83 of the last
-    2e6 doubles below 1 at `s2 = 1.45 n`, 32 at `1.4 n`. Such a face is the fastest face of a cfl = 1 run; the network
-    dose then gave NaN and `s2f` gave `mu = mu_upper`. So neither implementation evaluates the fold (next item).
+    like `1 - x0`. `bands1::band_1d` declared the band empty below the cap for `x0` within 3.3e-15 of 1: 9 of the last
+    2e6 doubles below 1 at `s2 = 1.45 n`, 3 at `1.4 n`. Such a face is the fastest face of a cfl = 1 run: on smooth at
+    cfl 1 and N = 100, 19 of the 98 steps after startup have a face with `0 < 1 - x0 < 3.3e-15`. There the state turned
+    NaN with some networks, `viol_joint` became infinite, and `s2f` gave `mu = mu_upper`. So neither implementation
+    evaluates the fold (next item).
 - **s2.** The corner is interior and reached at `z1 = 0`, with an O(1) slope on both sides:
   - `z1 >= 0`: `s2 = clamp(s2_c + n z1, s2_lo, s2_cap)`;
   - `z1 < 0`: `s2 = clamp(s2_c + (s2_c - s2_lo) z1, s2_lo, s2_cap)`.
 - **Level.** `a = clamp(z0, -1, 1)`, a hard clamp, so the frontier `a = -1` is reached exactly.
-- **mu.** `[lo, hi] = ldo1d::band_capped(x0, s2)`; the twin's `bands_jax.band_capped` uses the same algorithm:
+- **mu.** `[lo, hi] = ldo1d::band_capped(x0, s2)`; the twin's `bands_jax.band_capped` has the same closed forms and
+  brackets, with its own edge solver:
   - closed forms in the Lax-Wendroff and Lax-Friedrichs ranges (as `band_1d`);
-  - elsewhere, the edge of `{Psi <= 0}` bracketed by `[x0^2, x0]` (lower) and `[x0, 1]` (upper), which is never empty;
-  - in C++ it equals `band_1d` bit for bit wherever `1 - x0 >= 1e-14` (3.8e6 sampled points), and differs from it by
-    at most 1.6e-15 closer to 1. The twin's agrees with it to 2e-15 there (1e5 points with `1 - x0` in
-    [1e-16, 1e-13]).
+  - elsewhere, the edge of `{Psi <= 0}` bracketed by `[x0^2, x0]` (lower) and `[x0, 1]` (upper), which is never empty.
+    The C++ finds it with `bands1::detail::convex_edge` (Newton, probing, bisection), the twin with 64 bisection steps
+    and one Newton step;
+  - in C++ it equals `band_1d` bit for bit wherever `1e-20 <= x0` and `1 - x0 >= 1e-14` (no difference on 3.8e6
+    sampled points). Below `x0 ~ 1e-30` the two stop at different points above the edge, but no face of a run gets
+    there (`dt > 1e-13`, `smax >= 1e-14`). Closer to 1 the sampled differences stay below 2e-15;
+  - the C++ and the twin agree to about 2e-15 (largest sampled differences: 1.6e-15 near the cap, 2.1e-15 for `x0`
+    within 1e-13 of 1). The edges are ill-conditioned near the cap, where both are about 1e-15 from 60-digit
+    references.
 
   The mapping from the band:
   - `mu_lo = lo`, which equals `x0^2` for `s2 <= s2_c`;
@@ -704,7 +713,8 @@ applies to the doses `host`, `lw`, `lxf` and `const`:
 - `mu = clamp(lam s_of_level(a), mu_lo, mu_top)`: the dose's round-1 level, raised to the frontier where it lies below
   it.
 
-For example, `dose=lw s2f=0.85` is the best single constant above, and `dose=lw s2f=0.75` is S2MAX to round-off.
+For example, `dose=lw s2f=0.85` is the best single constant above, and `dose=lw s2f=0.75` is S2MAX to round-off per
+step.
 
 Refused:
 - with `dose=net` or `dose=ev`;
@@ -745,8 +755,9 @@ radius `<= 1 + 1e-9` inside the domain.
 - **Edges.** The closed forms apply in the Lax-Wendroff and Lax-Friedrichs ranges. Elsewhere 64 bisection steps run
   under `stop_gradient`, followed by one differentiable Newton step on `Psi`, which gives the exact implicit
   derivative.
-- **Accuracy.** Values agree with the C++ `band_1d` to 6.7e-16 on that range (5250 table points), and with
-  `ldo1d::band_capped` to 2e-15 for `x0` within 1e-13 of 1, where the band is that narrow. Against a 40-digit
+- **Accuracy.** Values agree with the C++ `band_1d` to 6.7e-16 on the 5250 points of the band table in that range,
+  and with `ldo1d::band_capped` to about 2e-15 on random samples (largest differences near the cap and for `x0` within
+  1e-13 of 1, where the band is that narrow). Against a 40-digit
   reference, the derivatives of the edge solver are accurate to 1.3e-10 (`s2`) and 1.6e-11 (`x0`); float64 central
   differences resolve only 1.3e-7 and 1.3e-6 near `x0 = 1`.
 - **Gradients.** They are finite also on the masked branches where the closed form applies. `psi` takes its
@@ -767,7 +778,7 @@ radius `<= 1 + 1e-9` inside the domain.
   - smooth at cfl = 1 with every dose of the part (the fastest face has `x0` within a few 1e-15 of 1).
 - **verify_prototype (check 9):**
   - `viol_joint <= 1e-14`, on the suite cases and smooth at cfl = 1 (with `band_1d`, random network 2 gave NaN there
-    and `s2f = 1.4, 1.45` gave `viol_joint = inf`);
+    and `s2f = 1.25, 1.45` and 3 gave `viol_joint = inf`);
   - FCT bounds;
   - S2MAX reproduced by the corner network and by `s2f=0.75`, to 1e-12 on sod and smooth with converged pressure
     solves (other cases reported);

@@ -159,7 +159,7 @@ status 0 iff every check passes.
    host (run_suite.FIX2 / twin HOST_FIX2, labels '... pos'), N = 200, the tests' default T, the GMRES settings of part
    2. The network dose with the round-2 mapping (map2=1: a = clamp(z0, -1, 1); s2 piecewise linear in z1 with the
    corner s2_c = 0.75 (1 - x0^2) at z1 = 0, clamped to [-3, 1.45 (1 - x0^2)]; mu on the exact band [mu_min(x0, s2),
-   min(mu_upper, mu_max(x0, s2))], C++ bands1::band_1d, twin bands_jax.band_capped) with the random network net1
+   min(mu_upper, mu_max(x0, s2))], C++ ldo1d::band_capped, twin bands_jax.band_capped) with the random network net1
    (netio.init_random(seed=1), as in part 2) and the corner network netcorner (netio.init_lw with output biases (-1, 0)
    and zero output weights: (a, s2) = (-1, s2_c) at every face, S2MAX) on sod, toro3, smooth (cfl 0.95 and 0.4),
    dblrare, rptwoshocks (cfl 0.25), contact1e5 and the periodic rp of part 7 (a collision and an expansion into near
@@ -173,7 +173,7 @@ status 0 iff every check passes.
    b. the op-by-op twin dump equals the C++ dump bit for bit (up to subnormal flush, |d| < 2.2e-308) in the fields
       without a band edge (f, x0..x7, a, s2, nu), and in every field where all faces lie in the closed-form range of the
       band (corner network, S2MAX, s2f=0.75: s2 = s2_c, mu_lo = x0^2, mu_hi = 1); elsewhere alpha, mu_eff and s2_eff
-      carry the round-off of the two edge solvers (they agree to 6.7e-16) and are checked to 1e-10 as in 2c;
+      carry the round-off of the two edge solvers (they agree to ~2e-15) and are checked to 1e-10 as in 2c;
    c. random network: s2 reaches beyond the corner (s2 > s2_c) on some faces of the teacher-forced steps (every step
       from the C++ states; the last one agrees with the C++ dump to 1e-10), so the extended range is exercised;
       reported: the count in the C++ last-step dump and the range of s2 / (1 - x0^2);
@@ -426,8 +426,9 @@ def pos_list(nets):
 # keys, cfl): the network tests (random network net1 = netio.init_random(seed=1), and the corner network of CORNER2) and
 # the tests of the constant control (s2f = 0.85, 1.45); on each test also S2MAX (dose=lw s2=0.75) and s2f=0.75, which
 # the corner network and s2f=0.75 must reproduce to round-off. smooth at cfl = 1 is in both lists: there the fastest
-# face has x0 within a few 1e-15 of 1, where bands1::band_1d declared the band empty below the cap (the network dose
-# gave NaN, s2f = 1.45 mu = mu_upper); ldo1d::band_capped, as the twin's, is not empty there
+# face has x0 within a few 1e-15 of 1, where bands1::band_1d declared the band empty below the cap (viol_joint = inf
+# for net1 and s2f = 1.45, with mu = mu_upper for s2f; the state turned NaN with other networks, e.g. random seed 2 and
+# r2b's); ldo1d::band_capped, like the twin's band, is not empty there
 RP_PERIODIC = POS_TESTS[4][2]                                      # part 7: a collision and an expansion, periodic
 assert RP_PERIODIC[0] == "bc=periodic"
 MAP2_TESTS = (("sod", "sod", (), None), ("toro3", "toro3", (), None), ("smooth", "smooth", (), 0.95),
@@ -789,8 +790,8 @@ def map2_checks(c, D_cpp, D_op, tf, near_sub):
       the fields that involve no band edge (f, x0..x7, a, s2, nu), and with every face in the closed-form range of the
       band (corner network, S2MAX, s2f=0.75: s2 = s2_c, mu_lo = x0^2, mu_hi = 1) in every field (alpha, mu_eff and
       s2_eff except near a subnormal flux, as in part 2c); elsewhere alpha, mu_eff and s2_eff carry the round-off of
-      the band edges (the twin's band_capped bisects and takes one Newton step, the C++ band_1d has its own edge solver;
-      they agree to 6.7e-16) and are checked to 1e-10 as in part 2c;
+      the band edges (the twin's band_capped bisects and takes one Newton step, the C++ ldo1d::band_capped uses
+      bands1::detail::convex_edge; they agree to ~2e-15) and are checked to 1e-10 as in part 2c;
     - map2_beyond (random network): s2 reaches beyond the corner, s2 > s2_c, on some faces of the twin's teacher-forced
       steps (from the C++ states; the last one is compared with the C++ dump to 1e-10), so the extended range is
       exercised; the C++ last-step dump's count is reported."""

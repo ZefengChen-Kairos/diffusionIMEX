@@ -196,7 +196,25 @@ differences. Item 2 (FCT bound relaxation) is not done yet.
 * **Positivity:** the whole LW-FCT family, both networks included, hits the pressure floor on the colliding streams
   at cfl <= 0.3. The density-only FCT does not prevent it.
 * **Round 2:** the plan (exact joint set beyond the corner, a positivity bound, harder and longer training
-  problems, held-out selection) is at the end of `learned/ROUND1.md`.
+  problems, held-out selection) is at the end of `learned/ROUND1.md`; its results follow.
+
+**Round 2 result** (`learned/ROUND2.md`, reviewed independently):
+
+* **Pressure positivity:** the method of arXiv:2608.15837 (sections 3.4-3.5) with a conservative floor relaxation
+  (`pos=1 prelax=1`, the round-2 host).
+  - It conserves mass, momentum and energy exactly and clips nothing.
+  - On 495 near-vacuum and strong-shock stress runs it has no hard failure and no runaway in cells with matter;
+    the method alone has 29 hard failures.
+  - LeBlanc L1(rho) is 4.3e-3, against 7.1e-3 for round 1.
+* **Exact joint set:** the network's output mapping (`map2=1`) covers the exact admissible set beyond round 1's
+  corner. The best constant on it (`s2f=0.85`) gives 0.968 of S2MAX.
+* **Network:** chosen on problems disjoint from the suite.
+  - Suite (21 cases): 0.927 of S2MAX and 0.681 of LW-FCT. Contacts gain 22 % and shock tubes 4-8 %; CollidingStreams
+    loses 8 % and smooth flow at N = 400 4-9 %.
+  - On a different held-out mix of problems it equals S2MAX. On well-resolved smooth flow, the extra dissipation that
+    its larger dispersion coefficient needs costs up to a factor 2.
+  - It is not adopted as a general replacement for S2MAX. Next: resolution-aware training, dissipation behind strong
+    shocks, and the FCT relaxation at smooth extrema.
 
 ## Layout
 

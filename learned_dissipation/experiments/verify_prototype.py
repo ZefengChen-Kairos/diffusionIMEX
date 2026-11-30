@@ -57,7 +57,7 @@
    a. map2=1 with the random networks of 6b (seeds 1 and 2), and dose=lw s2f=c for c in {0.85, 1, 1.25, 1.45, 3}, on the
       cases of run_suite (the 10 Riemann problems at N = 400, smooth at N = 100 with cfl 0.4 and 0.95) and smooth at
       cfl = 1 (x0 within a few 1e-15 of 1 at the fastest face, where bands1::band_1d declared the band empty below the
-      cap: NaN with seed 2, viol_joint = inf with s2f = 1.4, 1.45; ldo1d::band_capped is not empty): viol_joint <
+      cap: NaN with seed 2, viol_joint = inf with s2f = 1.25, 1.45 and 3; ldo1d::band_capped is not empty): viol_joint <
       1e-14, band [nu^2, 1] < 1e-14, FCT bounds < 1e-12, finite state, no face outside the validated domain; s2f=3 is
       clamped to the cap 1.45 (1 - x0^2), so its output files are those of s2f=1.45 byte for byte;
    b. S2MAX (dose=lw s2=0.75) reproduced by dose=lw s2f=0.75 and by the corner network (map2=1, netio.init_lw with zero
@@ -306,7 +306,7 @@ def psi_grid(mu, nu, s2, n=200001):
 
 def frontier_point(nu, M, c, N=32):
     """(x0, s2, mu) of dose=lw s2f=c on the round-2 host at the face Courant number nu: the pair the C++ computes with
-    bands1::band_1d, read from the dump of one step of the uniform state (test wave with amp=0, the keys of cpp_matrix;
+    ldo1d::band_capped, read from the dump of one step of the uniform state (test wave with amp=0, the keys of cpp_matrix;
     every face alike)."""
     fn = os.path.join(S.RUNS, "v9_front.dump")
     subprocess.run([S.BIN, "wave", str(N), "ldo", "dose=lw", f"s2f={c!r}", *S.FIX2, "fct=0", "startup=0", "mguard=0",

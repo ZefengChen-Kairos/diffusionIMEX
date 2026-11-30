@@ -17,7 +17,7 @@
 //                       refused with a dose other than net, with picard=2 and with closure=mk
 //       s2f=<c>         constant control on the exact set for the doses host|lw|lxf|const: s2 = c (1 - x0^2) clamped to
 //                       [-3, 1.45 (1 - x0^2)], mu raised to mu_min(x0, s2) where the dose lies below it (dose=lw s2f=0.75 is
-//                       S2MAX); refused with dose=net|ev, with s2=, with picard=2 and with closure=mk
+//                       S2MAX to round-off per step); refused with dose=net|ev, with s2=, with picard=2 and with closure=mk
 //       dump=<file>     per-face records of the last step: N+1 records of 15 doubles (raw native float64, no header),
 //                       f, x0..x7, a, s2, alpha, mu_eff, s2_eff, nu  (a = s2 = 0 if the last step is a startup step)
 // keys of the golden test (method ldo; learned/golden_test.py), none of them changes a result:

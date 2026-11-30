@@ -106,10 +106,13 @@ constexpr double kS2Lo = -3.0;
 // There mu = nu is admissible, so the lower edge is bracketed by [nu^2, nu] and the upper one by [nu, 1] and the upper
 // fold is not evaluated. bands1::band_1d tests s2 against the fold s2_max_1d(nu), which vanishes like 3 (1 - nu) as nu
 // -> 1, as does the cap (2.9 (1 - nu)), and loses its relative accuracy once 1 - nu nears the round-off of nu: for nu
-// within 3.3e-15 of 1, as at the fastest face of a cfl = 1 run, it declared the band empty below the cap (the network
-// dose then gave NaN, s2f gave mu = mu_upper). band_capped is not empty there; it equals band_1d bit for bit wherever
-// 1 - nu >= 1e-14 (3.8e6 sampled points) and differs from it by at most 1.6e-15 closer to 1. Not empty (ok = false)
-// only for nu > 1, NaN or a non-finite s2, as band_1d.
+// within 3.3e-15 of 1, as at the fastest face of a cfl = 1 run, it declared the band empty below the cap (9 of the last
+// 2e6 doubles below 1 at s2 = 1.45 (1 - nu^2); the network dose then gave NaN, s2f gave mu = mu_upper). band_capped is
+// not empty there. Wherever 1e-20 <= nu and 1 - nu >= 1e-14 it equals band_1d bit for bit (no difference on 3.8e6
+// sampled points; below nu ~ 1e-30 the two solvers stop at different points above the edge, but no face of a run has
+// such a nu: dt > 1e-13 and smax >= 1e-14); closer to 1 the sampled differences stay below 2e-15. The edge solver is
+// bands1::detail::convex_edge, the twin's is bisection plus one Newton step, so the two agree to ~2e-15, not bit for
+// bit. Empty (ok = false) only for nu > 1, NaN or a non-finite s2, as band_1d.
 inline ldo::bands1::Band band_capped(double nu, double s2) {
     namespace B = ldo::bands1;
     nu = std::fabs(nu);

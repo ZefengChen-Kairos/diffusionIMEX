@@ -19,6 +19,7 @@ Every problem runs the host fix (ce=1 picard=3, Mach guard on) with the network 
 (no masked steps); its reference is the exact solution at the time t reached (dt is under stop_gradient, so t is a
 constant for the gradient).  Four buckets (static grid and S):
 
+    (round 1; round 2: K = 40 in the periodic buckets, transmissive S = 60 / 120 with K = 30 / 40 (BUCKETS2))
     periodic N=100 S=80, periodic N=200 S=120  entropy waves: u, p uniform (|u| in [0.3, 2], p in [0.05, 1e5]; the
                                                per-problem max Mach number of the training pools is 6e-4 to 11,
                                                median 0.11), rho a random mix of Fourier modes, boxes
@@ -226,9 +227,10 @@ def gen_periodic2(rng, N):
 def gen_riemann2(rng, N, S):
     """Round 2: stronger Riemann problems on [0, 1] (transmissive), the jump on a face.  Families: shock tubes with
     pressure ratios up to 1e6, general states, collisions (each side up to 10 times the mean sound speed), expansions
-    drawn up to 98 % of the vacuum limit, contacts (density ratios up to 1e4); draws with a star pressure below 1e-6 of
+    drawn up to 98 % of the vacuum limit, contacts (density jumps up to 1e4); draws with a star pressure below 1e-6 of
     the initial pressure or a star density below 1e-4 of the initial density are rejected, so the pools of run r2b
-    reach 87 % of the vacuum limit and density ratios of 5.9e3 (learned/ROUND2.md); cfl down to 0.1."""
+    reach 87 % of the vacuum limit (learned/ROUND2.md). Their initial density ratios reach 5.9e3 (the contacts; 825
+    otherwise), and with the star states the solutions span density ratios up to ~2e6; cfl down to 0.1."""
     fam = rng.choice(["tube", "general", "collide", "expand", "contact"], p=[0.3, 0.2, 0.2, 0.15, 0.15])
     rL, rR = 10 ** rng.uniform(-1.5, 1.5, size=2)
     pL, pR = 10 ** rng.uniform(-2, 2, size=2)
@@ -426,10 +428,11 @@ def make_train_step2(bucket, n_dev, opts):
 # round 2: model-selection sets (problems run to their final time with the twin's run(); score: geometric mean over the
 # set of L1(rho) / L1(rho) of S2MAX)
 # ------------------------------------------------------------------------------------------------------------
-# SELECTION_SUITE (--sel-set suite; the set of run r2b) is not held out: 10 of its 13 problems are initial-value problems
-# of the evaluation suite of evaluate.py (sod, lax, toro3, toro4, dblrare, rptworare, contact, contact1e5 and smooth at
-# cfl 0.95 and 0.4), and its smooth runs at N = 200 are suite runs. The others: toromod (MovingSod in the suite at x0 =
-# 0.3), and two rp at u = -+3: an expansion to 80 % of the vacuum limit and a collision.
+# SELECTION_SUITE (--sel-set suite; the set of run r2b) is not held out: 11 of its 13 problems are initial-value problems
+# of the evaluation suite of evaluate.py (sod, lax, toro3, toro4, toromod = MovingSod, dblrare, rptworare, contact,
+# contact1e5, and smooth at cfl 0.95 and 0.4), and 9 of its runs are evaluation runs done by the twin: the two smooth
+# runs at N = 200 are suite runs, the seven Riemann runs at N = 200 and cfl 0.4 are runs of the N sweep. The other two
+# are rp at u = -+3: an expansion to 80 % of the vacuum limit and a collision.
 SELECTION_SUITE = (("sod", "sod", {}), ("lax", "lax", {}), ("toro3", "toro3", {}), ("toro4", "toro4", {}),
                    ("toromod", "toromod", {}), ("dblrare", "dblrare", {}), ("rptworare", "rptworare", {}),
                    ("contact", "contact", {}), ("contact1e5", "contact1e5", {}), ("smooth", "smooth", {}),
@@ -441,8 +444,8 @@ SELECTION_SUITE = (("sod", "sod", {}), ("lax", "lax", {}), ("toro3", "toro3", {}
 # 10, 100 and 1e4, a general rp, a transonic rarefaction (sonic point inside the left fan), an asymmetric shock
 # collision and a strong one, a moderate expansion and one to 76 % of the vacuum limit (p* = 1.7e-5), a moving contact
 # and a low-Mach contact (p = 1e4, M = 0.006), and two smooth entropy waves (the test 'wave', exact: advection), one at
-# cfl 0.9 moving left and one at M = 0.05. End times: 0.8 of the time at which the first wave reaches 0.05 from a
-# boundary (rounded down); x0 on a face at N = 200.
+# cfl 0.9 moving left and one at M = 0.05. End times of the Riemann problems: 0.76-0.80 of the time at which the first
+# wave reaches 0.05 from a boundary; the contacts end at T = 0.5 and 0.8, on a face. x0 on a face at N = 200.
 SELECTION_DISJOINT = (
     ("tube_p10", "rp", dict(rL=1, uL=0, pL=2, rR=0.25, uR=0, pR=0.2, x0=0.5, T=0.18)),
     ("tube_p100", "rp", dict(rL=2, uL=0, pL=50, rR=1, uR=0, pR=0.5, x0=0.4, T=0.045)),
@@ -576,8 +579,8 @@ def main():
                     help="output bias of the level channel (default: -4 in round 1 (a = tanh), -1 in round 2 (a = z0))")
     ap.add_argument("--init-bias-s2", type=float, default=0.0, help="output bias of the s2 channel")
     ap.add_argument("--init-gain", type=float, default=None,
-                    help="scale of the initial output weights (default 0.05 in round 1; 0 in round 2, so that the initial "
-                         "network is the corner, S2MAX, exactly)")
+                    help="scale of the initial output weights (default 0.05 in round 1; 0 in round 2: the initial "
+                         "network outputs the corner at every face, so it runs S2MAX to round-off)")
     ap.add_argument("--baseline", choices=sorted(BASELINES2), default=None,
                     help="normalisation of the loss: lw (LW-FCT), s2max (LW-FCT with s2 at the corner at every face) or "
                          "front085 (round 2 only: s2f = 0.85 on the exact set); default lw in round 1, s2max in round 2")
@@ -655,6 +658,8 @@ def main():
             base = selection_errors(probs, OPTS_S2MAX2)
             front = selection_errors(probs, OPTS_FRONT2)
             lwe = selection_errors(probs, OPTS_LW2)
+            if not np.all(np.isfinite(base) & (base > 0.0)):   # a ratio to an inf or 0 baseline is no score
+                raise RuntimeError(f"S2MAX run of the selection set {which!r} failed: errors {base.tolist()}")
             emit(dict(event="selection" if role == "sel" else "selection_alt", set=which,
                       labels=[p[0] for p in probs], s2max=base.tolist(), lw=lwe.tolist(),
                       front085_vs_s2max=float(np.exp(np.mean(np.log(front / base)))),
@@ -750,8 +755,9 @@ def main():
             if v < best:
                 best = v
                 netio.save(os.path.join(args.out, "best.txt"), to_numpy(params))
-                emit(dict(event="best", it=it, val=v))
-    emit(dict(event="done", best=best, time=round(time.time() - t0, 1)))
+                # the score is the validation loss in round 1 and the selection score in round 2
+                emit(dict(event="best", it=it, **({"sel": v} if sel is not None else {"val": v})))
+    emit(dict(event="done", **({"best_sel": best} if sel is not None else {"best": best}), time=round(time.time() - t0, 1)))
 
 
 if __name__ == "__main__":
