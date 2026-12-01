@@ -143,7 +143,8 @@ Such stagnation problems were missing from the training data.
     `resume.pkl`).
   - **Safeguards.** `resume.pkl` records the run's configuration and a fingerprint of the training code. A fresh run
     deletes an earlier run's `resume.pkl`, a `resume.pkl` of another configuration is refused, and a resume with
-    changed code is reported (`code_changed` in the log), as it is not bit for bit. The log is rewritten atomically.
+    changed code is reported (`code_changed` in the log), as it is then not guaranteed to be bit for bit. The log is
+    rewritten atomically. A relative `--init-from` is compared from the directory the run was started from.
 
 **A design caveat.** The stagnation family and the warm start were chosen after seeing CollidingStreams, a suite case,
 fail. The well-resolved smooth data were chosen after seeing smooth at N = 400 fail. The selection set stays
