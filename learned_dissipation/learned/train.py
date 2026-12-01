@@ -637,6 +637,11 @@ def main():
                     help="rounds 2-3: the periodic data of round 2 or 3 (default: the round's own)")
     ap.add_argument("--riemann", type=int, choices=(2, 3), default=None,
                     help="rounds 2-3: the Riemann data of round 2 or 3 (round 3 adds stagnation problems)")
+    ap.add_argument("--init-from", default=None,
+                    help="start from these weights (netio format) instead of netio.init_lw; with --init-s2-corner the s2 "
+                         "channel's output weights and bias are set to 0, i.e. s2 = s2_c under map2 (e.g. round 1's R2: its "
+                         "level channel, which adds dissipation behind strong shocks, with the corner)")
+    ap.add_argument("--init-s2-corner", action="store_true", help="see --init-from")
     ap.add_argument("--resume", action="store_true",
                     help="continue the run in --out from its last validation (resume.pkl), bit for bit as without the "
                          "interruption (the environment variable TRAIN_STOP_AFTER=<it> stops a run after that "
@@ -745,6 +750,14 @@ def main():
 
     params = T.as_params(netio.init_lw(seed=args.seed, out_bias=(args.init_bias, args.init_bias_s2),
                                        out_gain=args.init_gain))
+    if args.init_from:
+        layers = [(np.array(W, dtype=np.float64), np.array(b, dtype=np.float64)) for W, b in netio.load(args.init_from)]
+        if args.init_s2_corner:
+            layers[-1][0][:, 1] = 0.0
+            layers[-1][1][1] = 0.0
+        params = T.as_params(layers)
+    elif args.init_s2_corner:
+        ap.error("--init-s2-corner needs --init-from")
     st = adam_init(params)
     rng = np.random.default_rng(12345 + args.seed)
     if resume:
