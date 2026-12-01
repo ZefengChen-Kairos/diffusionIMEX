@@ -221,7 +221,22 @@ section 13; off by default).
 
 **Round 3 result** (`learned/ROUND3.md`, reviewed independently):
 
-<!-- README-R3 -->
+* **Diagnosis.** In round 2 the level channel had no gradient below the frontier, well-resolved smooth flow was rare
+  in the data, and the objective did not reward dissipation behind strong shocks.
+* **Network r3** (live level channel, single low modes and stagnation problems in the data):
+  - suite 0.919 of S2MAX (round 2: 0.927);
+  - smooth flow at N = 400, cfl 0.4: 0.926 (round 2: 1.090);
+  - CollidingStreams 1.056 (round 2: 1.076).
+
+  The level still sits on the frontier, and a warm start from round 1's R2 loses R2's shock dissipation within 50
+  iterations.
+<!-- README-R3-SEEDS -->
+* **FCT bounds relaxed at smooth extrema** (`fctrelax=0.25`, `learned/SPEC.md` section 13, off by default). The
+  relaxation acts only where the curvature is smooth (MOOD-like ratio test).
+  - S2MAX gains 2.9 % on the suite and 8 % on smooth flow, with nothing measurable lost elsewhere.
+  - Without the ratio test the relaxation is unstable behind shocks.
+  - A network trained on the relaxed host (r3x) no longer loses to S2MAX on smooth flow but keeps less of the contact
+    gain. On the relaxed host r3 as trained (0.936 of S2MAX) is still the better network.
 
 ## Layout
 

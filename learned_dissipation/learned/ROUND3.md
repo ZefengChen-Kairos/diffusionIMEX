@@ -1,7 +1,5 @@
 # Round 3 of the learned dose
 
-*In progress: the warm-start run r3w, the FCT relaxation (section 7 of the plan), the seed study and the assessment are being completed.*
-
 Round 2 (`ROUND2.md`, section 6) left two weaknesses of the network:
 - **Well-resolved smooth flow.** It went beyond the corner there and lost up to a factor 2.
 - **Strong shocks.** Round 1's R2 had learned to add dissipation behind them; round 2 did not, and lost 8 % on
@@ -14,7 +12,36 @@ bounds at smooth extrema (section 7) and measures how much of the differences be
 - **The relaxation.** `fctrelax=<kappa>`, `SPEC.md` section 13: a change of the operator, off by default, so every
   earlier result is unchanged.
 
-<!-- SUMMARY -->
+## Summary
+
+- **Why round 2 missed (section 1).**
+  - The level channel had no gradient below the frontier (the clamp).
+  - Well-resolved smooth flow was 2 % of the data.
+  - The objective rewarded dissipation behind strong shocks only at symmetric stagnation points, which were missing
+    from the data.
+- **r3 (sections 2-5).** A straight-through derivative of the clamps toward the inside (training only), single low
+  modes and stagnation problems in the data. At iteration 450:
+  - suite 0.919 of S2MAX (r2c: 0.927);
+  - smooth at N = 400, cfl 0.4: 0.926 (r2c: 1.090);
+  - CollidingStreams 1.056 (r2c: 1.076);
+  - the penalty on well-resolved waves shrinks by a quarter to a third.
+
+  The level still sits on the frontier: the network adds dissipation at shocks through `s2` beyond the corner.
+<!-- SUMMARY-SEEDS -->
+- **Warm start from round 1's R2 (r3w, section 3).** R2's dissipation behind strong shocks is lost within 50
+  iterations. The one-sided clamp derivative then lets the level cross the frontier unchecked, and the run becomes
+  unstable.
+- **A gradient explosion (section 6).** It came through the pressure smoothness features near the floor and froze one
+  run; `--clip-early` prevents it.
+- **FCT bounds relaxed at smooth extrema (section 7, `SPEC.md` section 13).** S2MAX gains 2.9 % on the suite and 8 %
+  on smooth flow, and nothing measurable changes elsewhere. The curvature-ratio test is essential: without it the
+  relaxation feeds the wiggles behind shocks (RP0 up to 187 times worse).
+- **r3x, trained on the relaxed host (section 7.5).** It no longer loses to S2MAX on smooth flow (0.954) and nearly
+  removes the resolution penalty. But it keeps less of the contact gain, so on the relaxed host r3 as trained (0.936 of
+  S2MAX) beats it (0.954).
+- **Verification.** The golden test (new part 9) and `verify_prototype.py` (new check 10) pass. An independent review
+  of the relaxation found 16 issues; all are fixed. They include a relaxation at transmissive boundaries, two checks
+  that could not fail, and a gradient problem whose relaxed bound never bound.
 
 ## 1. Diagnosis
 
@@ -104,8 +131,8 @@ disjoint from the suite, but the suite is not an independent test of these two d
 
 ## 3. Runs
 
-All runs use seed 0, 1200 iterations and the disjoint selection set (`ROUND2.md`, section 3), scored every 50
-iterations.
+The runs of this section use seed 0 (other seeds: section 4.1), 1200 iterations and the disjoint selection set
+(`ROUND2.md`, section 3), scored every 50 iterations.
 
 | run | changes from r2c | best on the disjoint set | its score |
 |---|---|---|---|
@@ -270,8 +297,10 @@ Ratio of L1(rho) with FCT off to with FCT on (C++, round-2 host):
 - **Where.** On smooth at N = 400, cfl 0.4, with S2MAX, the cost sits at the maximum (x = 0.5). The 60 cells around it
   carry 1.44e-4 of the L1 error with FCT and 6.0e-5 without, and the peak is 2.99849 against 2.99947 without FCT
   (exact 2.99988): terracing.
-- **Not the resolution penalty.** On the entropy wave of the resolution study, the FCT limits 1 % of the faces of S2MAX
-  and costs nothing measurable. The network's loss there (section 4) is its dispersion coefficient, not clipping.
+- **Entropy waves.** On an entropy wave of amplitude 1e-3 at eps = 1, the FCT limits 1 % of the faces of S2MAX and
+  costs nothing measurable. At low Mach number it matters: on the waves of the resolution study (amplitude 0.3) at
+  M = 0.05, the relaxation of 7.2 reduces S2MAX's error by 4-8 % at cfl 0.5 and by 26-33 % at cfl 0.9 (N = 50-200).
+  At eps = 1 and M = 0.3 it changes S2MAX by at most 5 %.
 
 ### 7.2 The relaxation, and a first version that failed
 
@@ -389,14 +418,22 @@ C++, every method relaxed (`evaluate.py --round 3 --fct-relax 0.25`), against S2
 - **Smooth flow is solved.** Trained on the relaxed host, the network no longer loses to S2MAX on smooth flow: 0.954
   on the suite's smooth cases. Its penalty on well-resolved waves drops from 1.34-1.69 to 1.05-1.09 at N = 200, cfl
   0.5.
+- **At cfl 0.9 and M = 0.05** the reference moved: the relaxed S2MAX is 26-33 % better there than on the plain
+  bounds (7.1). Both networks now lose to it there (r3x 1.184, r3 1.330 at N = 200), although r3 beat the plain S2MAX
+  (0.969).
 - **The contacts and shock tubes pay for it.** The contacts gain 8 % instead of 21 %, RP0 15 % instead of 28 %, and
   Toro3 and Toro4 6-7 % instead of 15-16 %.
 - **Net effect.** On the relaxed host, r3 used as trained (0.936) beats r3x (0.954). In absolute L1, r3x on the
   relaxed host equals r3 on the plain host (suite 1.008, sweeps 0.999).
-- **What this says.** The contact gain and the smooth-flow penalty come from the same thing: `s2` beyond the corner.
-  With the features of SPEC section 2 the network cannot have one without the other. On the relaxed host the corner
-  is better on smooth flow, so training and selection move the network back toward it everywhere. r3x is a single
-  seed, and its selected checkpoint is an early one (iteration 100).
+- **Where `s2` moved.** r3x's mean effective dispersion coefficient (section 5) moved toward the corner at shocks and
+  contacts, and not on smooth flow:
+  - contacts 0.88 (r3: 0.97-0.98), RP0 0.92 (1.04), Toro3 1.01 (1.07);
+  - smooth flow 0.81, as r3 (0.80-0.86).
+
+  So its gain on smooth flow comes from where on the profile it puts `s2`, not from the mean.
+- **The training, not just the selection.** Through the whole run, r3x's contacts on the disjoint set stay at 0.92-0.95
+  of S2MAX (r3: 0.81-0.90), so the weaker contact gain is not only a matter of the early checkpoint.
+- **Caveat.** r3x is a single seed.
 
 ## 8. Assessment and next steps
 
@@ -432,7 +469,12 @@ C++, every method relaxed (`evaluate.py --round 3 --fct-relax 0.25`), against S2
     XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned/train.py --round 3 --out build/train/r3w \
         --iters 1200 --val-every 50 --sel-N 200 --sel-set disjoint --sel-alt --save-ckpts --clip-early \
         --init-from learned/weights/round1/r2_it250.txt --init-s2-corner
+    XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned/train.py --round 3 --fct-relax 0.25 \
+        --out build/train/r3x --iters 1200 --val-every 50 --sel-N 200 --sel-set disjoint --sel-alt --save-ckpts
+    python learned/train.py ... --seed 1        # the seed study: --round 3 (r3s1, r3s2) and --round 2 (r2cs1, r2cs2)
     python learned/train.py ... --resume       # after an interruption, with the run's own arguments
     python learned/evaluate.py <weights> --round 3 --label R3 --extra-N 100,200,800 --extra-cfl 0.2,0.8 --out ... --md ...
+    python learned/evaluate.py <weights> --round 3 --fct-relax 0.25 ...   # every method of the operator relaxed
 
-The checkpoints, configurations and logs are in `learned/weights/round3/`.
+The checkpoints, configurations and logs are in `learned/weights/round3/`: r3 and r3a (it 450), r3x (it 100), the
+seed runs, and the configuration and log of r3w.

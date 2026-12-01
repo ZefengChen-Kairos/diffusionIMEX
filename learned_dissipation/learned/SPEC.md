@@ -817,8 +817,10 @@ A smooth maximum moving across the grid raises the largest cell average: a parab
 (`d = rho_{i-1} - 2 rho_i + rho_{i+1}` of its cell averages), translated by `nu` cells in one step, raises it by
 `(|d| / 2) nu (1 - nu)` when it starts on a cell face (up to `|d| / 8`). The plain bounds forbid that, so FCT clips
 smooth extrema, step after step (terracing). On the smooth suite case at cfl 0.4 this costs S2MAX 9-20 % of its L1
-error (N = 100-400; FCT off: 0.909, 0.842, 0.796 of FCT on), concentrated at the maximum; at cfl 0.95 nothing, and on
-the single-mode entropy wave of the resolution study nothing measurable (`learned/ROUND3.md`).
+error (N = 100-400; FCT off: 0.909, 0.842, 0.796 of FCT on), concentrated at the maximum; at cfl 0.95 nothing. On a
+single-mode entropy wave of amplitude 1e-3 at eps = 1 it costs nothing measurable, but at M = 0.05 and amplitude 0.3
+the relaxation below reduces S2MAX's error by 4-8 % at cfl 0.5 and by 26-33 % at cfl 0.9 (N = 50-200;
+`learned/ROUND3.md`, section 7.5).
 
 ### Relaxed bounds (`fctrelax=<kappa>`, `Params::fct_relax`; `fctratio=<sigma>`, `Params::fct_relax_ratio`)
 
