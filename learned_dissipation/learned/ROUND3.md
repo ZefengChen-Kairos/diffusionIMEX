@@ -141,10 +141,12 @@ Such stagnation problems were missing from the training data.
   - **Tested.** A run stopped after validation 2 and resumed gives the same records, `last.txt` and `best.txt` as an
     uninterrupted one, also with a warm start whose file was deleted in between (a resume reads its parameters from
     `resume.pkl`).
-  - **Safeguards.** `resume.pkl` records the run's configuration and a fingerprint of the training code. A fresh run
-    deletes an earlier run's `resume.pkl`, a `resume.pkl` of another configuration is refused, and a resume with
-    changed code is reported (`code_changed` in the log), as it is then not guaranteed to be bit for bit. The log is
-    rewritten atomically. A relative `--init-from` is compared from the directory the run was started from.
+  - **Safeguards.** `resume.pkl` records the run's configuration and a fingerprint of the training code (and of the
+    jax, jaxlib and numpy versions). A `resume.pkl` of another configuration is refused, and a resume with changed code
+    is reported (`code_changed` in the log), as it is then not guaranteed to be bit for bit. The log is rewritten
+    atomically. A relative `--init-from` is compared from the directory the run was started from.
+  - **Fresh runs.** A fresh run refuses a directory that holds a run (its `config.json`). `--overwrite` replaces that
+    run: its outputs, checkpoints included, are deleted first, so none of them stays next to the new run's.
 
 **A design caveat.** The stagnation family and the warm start were chosen after seeing CollidingStreams, a suite case,
 fail. The well-resolved smooth data were chosen after seeing smooth at N = 400 fail. The selection set stays

@@ -24,7 +24,8 @@ set, --save-ckpts keeps the weights of every validation.
     point stays at rest, where the loss rewards dissipation behind the shocks.
 --clamp-grad, --periodic and --riemann select the changes one by one (ablations). --resume continues an interrupted
 run from its last validation, bit for bit as without the interruption if the code is unchanged (resume.pkl records a
-fingerprint of the training code; a resume with other code is reported, not refused).
+fingerprint of the training code and the jax, jaxlib and numpy versions; a resume with others is reported, not
+refused). A fresh run refuses a --out that holds a run (its config.json), unless --overwrite replaces it.
 
 --round 2 reproduces round 2 (learned/ROUND2.md); --round 1 reproduces round 1 (learned/ROUND1.md), as described below.
 
@@ -62,6 +63,7 @@ import json
 import math
 import os
 import pickle
+import re
 import sys
 import time
 
@@ -620,14 +622,16 @@ def to_numpy(params):
 
 
 def code_fingerprint():
-    """sha256 of the training code (this file, the twin and the modules it uses): recorded in resume.pkl and compared on
-    --resume, which is bit for bit only with the same code."""
+    """sha256 of the training code (this file, the twin and the modules it uses) and of the jax, jaxlib and numpy
+    versions: recorded in resume.pkl and compared on --resume, which is bit for bit only with the same code."""
     import hashlib
+    import jaxlib
     h = hashlib.sha256()
     here = os.path.dirname(os.path.abspath(__file__))
     for name in ("train.py", "twin.py", "exact.py", "netio.py", "bands_jax.py"):
         with open(os.path.join(here, name), "rb") as f:
             h.update(name.encode() + b"\0" + f.read())
+    h.update(f"jax {jax.__version__} jaxlib {jaxlib.__version__} numpy {np.__version__}".encode())
     return h.hexdigest()
 
 
@@ -672,6 +676,10 @@ def main():
                          "arguments (and XLA_FLAGS: the number of devices is part of the configuration); bit for bit as "
                          "without the interruption if the code is unchanged (the environment variable "
                          "TRAIN_STOP_AFTER=<it> stops a run after that validation, to test this)")
+    ap.add_argument("--overwrite", action="store_true",
+                    help="replace the run in --out: its outputs (config.json, log.jsonl, best.txt, last.txt, pools.npz, "
+                         "resume.pkl, ckpt/itNNNNN.txt) are deleted first. Without it a fresh run refuses a --out that "
+                         "holds a run's config.json")
     ap.add_argument("--init-bias", type=float, default=None,
                     help="output bias of the level channel (default: -4 in round 1 (a = tanh), -1 in rounds 2-3 "
                          "(a = z0))")
@@ -704,6 +712,11 @@ def main():
         ap.error("--clamp-grad, --periodic and --riemann apply to rounds 2 and 3")
     if args.clamp_grad is None:
         args.clamp_grad = "pass" if rnd == 3 else "exact"
+    if args.resume and args.overwrite:
+        ap.error("--overwrite and --resume exclude each other")
+    if not args.resume and not args.overwrite and os.path.exists(os.path.join(args.out, "config.json")):
+        ap.error(f"--out {args.out} holds a run (config.json): continue it with --resume, replace it with --overwrite, "
+                 f"or choose another directory")
     if rnd == 1 and (args.clip_early or args.init_s2_corner):
         ap.error("--clip-early and --init-s2-corner apply to rounds 2 and 3")
     if args.init_s2_corner and not args.init_from:
@@ -777,8 +790,9 @@ def main():
         # added after the run started, e.g. --clip-early for runs started before it existed)
         # (what a default means can change with the code: run r3a predates the stagnation problems, so its
         # configuration, without a 'riemann' key, is reproduced from scratch by --round 3 --riemann 2; a resume needs
-        # no such argument, its pools come from pools.npz). 'out' is where the run is, whatever its spelling;
-        # init_from is compared as a real path, a relative one from the directory the run was started from.
+        # no such argument, its pools come from pools.npz). Not compared: 'out', where the run is, whatever its
+        # spelling, and 'resume' and 'overwrite', how it was started. init_from is compared as a real path, a relative
+        # one from the directory the run was started from.
         defaults = {a.dest: a.default for a in ap._actions}
 
         def started_from():   # the directory the run was started from, where its recorded relative paths start: the
@@ -796,16 +810,16 @@ def main():
             return json.dumps(a) == json.dumps(b)
         # with --init-from the init_lw options are unused (null now; earlier configurations recorded their defaults)
         unused = ("init_bias", "init_bias_s2", "init_gain") if args.init_from else ()
-        diff = sorted(k for k in set(cfg) | set(old) if k not in ("resume", "out") + unused and not same(k)
+        diff = sorted(k for k in set(cfg) | set(old) if k not in ("resume", "overwrite", "out") + unused and not same(k)
                       and not (k not in old and k in defaults and json.dumps(cfg[k]) == json.dumps(defaults[k])))
         if diff:
             raise SystemExit(f"--resume: the configuration differs from the run's in {diff}")
         if resume.get("config") is not None and resume["config"] != json.dumps(old, sort_keys=True):
-            raise SystemExit("--resume: resume.pkl belongs to another run than config.json (a run restarted in this "
-                             "directory and interrupted before its first validation)")
-        if resume.get("code") is not None and resume["code"] != code_fingerprint():
-            print("warning: --resume with training code that differs from the run's (resume.pkl code fingerprint): "
-                  "the continuation is not bit for bit the uninterrupted run", file=sys.stderr, flush=True)
+            raise SystemExit("--resume: resume.pkl belongs to another run than config.json")
+        if resume.get("code") is not None and resume["code"] != code_fp:
+            print("warning: --resume with training code or jax/jaxlib/numpy versions that differ from the run's "
+                  "(resume.pkl code fingerprint): the continuation need not be bit for bit the uninterrupted run",
+                  file=sys.stderr, flush=True)
             resume["code_changed"] = True
         with open(os.path.join(args.out, "log.jsonl")) as f:
             lines = f.read().splitlines(keepends=True)
@@ -821,13 +835,21 @@ def main():
             f.writelines(keep)
         os.replace(tmp, os.path.join(args.out, "log.jsonl"))
     else:
-        for stale in ("resume.pkl", "resume.pkl.tmp"):   # an earlier run's state must not be resumed under this one
-            if os.path.exists(os.path.join(args.out, stale)):
-                os.remove(os.path.join(args.out, stale))
+        # an earlier run's state must not be resumed under this run's configuration; with --overwrite, none of the
+        # replaced run's outputs may stay next to this run's (its checkpoints of later iterations, say)
+        names = ["resume.pkl", "resume.pkl.tmp"]
+        if args.overwrite:
+            names += ["config.json", "log.jsonl", "log.jsonl.tmp", "best.txt", "last.txt", "pools.npz"]
+            ck = os.path.join(args.out, "ckpt")
+            if os.path.isdir(ck):
+                names += [os.path.join("ckpt", n) for n in sorted(os.listdir(ck)) if re.fullmatch(r"it\d{5,}\.txt", n)]
+        for name in names:
+            if os.path.exists(os.path.join(args.out, name)):
+                os.remove(os.path.join(args.out, name))
         with open(os.path.join(args.out, "config.json"), "w") as f:
             json.dump(cfg, f, indent=1)
     cfg_json = json.dumps(old if resume else cfg, sort_keys=True)   # the run's configuration, as in config.json
-    log = open(os.path.join(args.out, "log.jsonl"), "a")
+    log = open(os.path.join(args.out, "log.jsonl"), "a" if resume else "w")   # a fresh run starts its own log
 
     def emit(rec):
         log.write(json.dumps(rec) + "\n")
@@ -892,7 +914,7 @@ def main():
             sets.append(("alt", [k for k in sorted(SELECTION_SETS) if k != args.sel_set][0]))
         for role, which in sets:
             probs = selection_problems(args.sel_N, which)
-            if resume:   # the baselines the run scored with (recomputing them gives the same values)
+            if resume:   # the baselines the run scored with (recomputing them gives the same values with the same code)
                 if role == "sel":
                     sel, sel_base = probs, np.asarray(resume["sel_base"])
                 else:
