@@ -76,6 +76,13 @@
       map2=1 with picard=2 (and ce=0, so that the ce=1/picard rule does not fire first); s2f with picard=2, with dose=net
       (map2=0 and 1), with dose=ev and with s2=; s2f = +-inf, nan and malformed values; map2 (dose=net and dose=lw) and
       s2f with closure=mk; map2 with dose=lw and dose=host (map2 is the network dose's mapping).
+10. FCT bounds relaxed at smooth extrema, round 3 (learned/SPEC.md, section 13; fctrelax=0.25, sigma 1/2, round-2
+   host): on the suite cases of check 9 (10 Riemann problems N = 400, smooth N = 100 at cfl 0.4, 0.95 and 1) and the
+   periodic smooth, colliding and blast tests, with LW-FCT, S2MAX and a random map2 network: the relaxed FCT bounds
+   (header slot 16), the band and the joint set, the validated domain, finite states, and conservation on the
+   periodic tests; the relaxation acts on smooth (relax_cells > 0) and gains there (S2MAX, cfl 0.4: L1 at most 0.95 of
+   the plain bounds' run); fctrelax=0 writes the same output file as no key; a run in which no bound is relaxed equals
+   the run with the plain bounds bit for bit; the refused configurations exit with status 2.
 """
 import json
 import os
@@ -253,23 +260,28 @@ POS_CASES = (   # label, test, keys, exact Riemann data (left, right, x0, T) or 
 )
 
 
-def run_pos(test, N, opts, tag):
+def run_pos(test, N, opts, tag, relax=False):
     """main_ldo1d, method ldo: output file (bytes, header, rho, u, p), the 'positivity:' line (dict; None if absent) and
-    the number of faces outside the validated stability domain (the 'stability domain:' line; None if not validated)."""
+    the number of faces outside the validated stability domain (the 'stability domain:' line; None if not validated);
+    with relax=True also the 'fct relaxation:' line (SPEC section 13; dict, None if absent)."""
     out = os.path.join(S.RUNS, f"{tag}.bin")
     r = subprocess.run([S.BIN, test, str(N), "ldo", *opts, f"out={out}"], capture_output=True, text=True, check=True)
     with open(out, "rb") as f:
         data = f.read()
     raw = np.frombuffer(data, dtype=np.float64)
     n = int(raw[0])
-    pos, outside = None, None
+    pos, outside, rel = None, None, None
     for ln in r.stdout.splitlines():
         if ln.startswith("positivity:"):
             pos = {k: float(v) for k, v in (t.split("=") for t in ln.split()[1:])}
         if ln.startswith("stability domain:") and "faces outside " in ln:
             outside = int(ln.split("faces outside ")[1].split(",")[0])
-    return dict(bytes=data, h=raw[:20], rho=raw[20:20 + n], state=raw[20:], steps=int(raw[4]), pos=pos,
-                outside=outside)
+        if ln.startswith("fct relaxation:"):
+            rel = {k: float(v) for k, v in (t.split("=") for t in ln.split()[2:])}
+    d = dict(bytes=data, h=raw[:20], rho=raw[20:20 + n], state=raw[20:], steps=int(raw[4]), pos=pos, outside=outside)
+    if relax:
+        d["relax"] = rel
+    return d
 
 
 def pos_summary(d):
@@ -445,6 +457,84 @@ def check_map2(check, nets):
         res.append(f"[{shown}]:{r.returncode}{'' if ok_ else ' (' + r.stderr.strip() + f'; without {drop}: {r0.returncode})'}")
     check("map2/s2f: refused configurations exit with status 2 (their rule's message; without the key they run)", good,
           " ".join(res))
+
+
+RELAX = ["fctrelax=0.25"]
+
+
+def run_relax(test, N, opts, tag):
+    """run_pos plus the 'fct relaxation:' line (dict; None if absent)."""
+    return run_pos(test, N, opts, tag, relax=True)
+
+
+def check_relax(check, nets):
+    """Check 10 (learned/SPEC.md, section 13) on the round-2 host S.FIX2."""
+    doses = [("LW-FCT", ["dose=lw"]), ("S2MAX", ["dose=lw", "s2=0.75"]),
+             (f"map2 {os.path.basename(nets[0])}", ["dose=net", f"weights={nets[0]}", "map2=1"])]
+    cases = list(CASES9) + [("smooth", 200, []), ("colliding", 1000, []), ("blast", 200, [])]
+    periodic = {"smooth", "colliding", "blast"}
+    for label, dose in doses:
+        rows, fails = [], []
+        for test, N, extra in cases:
+            name = " ".join([test, str(N)] + extra)
+            d = run_relax(test, N, dose + S.FIX2 + extra + RELAX, "v10")
+            h = d["h"]
+            good = (h[16] < 1e-12 and max(h[12], h[13]) < 1e-14 and h[19] < 1e-14 and d["outside"] == 0
+                    and bool(np.all(np.isfinite(d["state"]))) and d["relax"] is not None)
+            if test in periodic:   # mass, momentum, energy at t = 0 and t = T (header slots 5-10)
+                rel = np.abs(h[8:11] - h[5:8]) / np.maximum(np.abs(h[5:8]), 1.0)
+                good &= bool(rel.max() < 1e-12)
+            if test == "smooth":
+                good &= d["relax"]["relax_cells"] > 0
+            if d["relax"]["relax_cells"] == 0:   # nothing relaxed: the run with the plain bounds, bit for bit
+                d0 = run_pos(test, N, dose + S.FIX2 + extra, "v10_0")
+                good &= d0["bytes"] == d["bytes"]
+            if not good:
+                fails.append(name)
+            rows.append((name, h[16], d["relax"]["relax_cells"] if d["relax"] else -1,
+                         d["relax"]["relax_excess"] if d["relax"] else -1.0))
+        vf = max(r[1] for r in rows)
+        info = (f"{len(rows)} cases: max FCT violation {vf:.1e}, relaxed cells {sum(int(r[2]) for r in rows)} (smooth: "
+                f"{sum(int(r[2]) for r in rows if r[0].startswith('smooth'))}), max excess over the plain bounds "
+                f"{max(r[3] for r in rows):.1e}" + (f"; FAILED: {fails}" if fails else ""))
+        check(f"FCT relaxation (FIX2 fctrelax=0.25): bounds, joint set, domain, conservation: {label}", not fails, info)
+    # gain on smooth flow at cfl 0.4 (S2MAX, N = 100, 200, 400; exact solution = initial data)
+    gains, good = [], True
+    for N in (100, 200, 400):
+        x = -1 + (np.arange(N) + 0.5) * 2 / N
+        ref = 2 + np.sin(np.pi * x) ** 4
+        e = [float(np.mean(np.abs(run_pos("smooth", N, ["dose=lw", "s2=0.75"] + S.FIX2 + ["cfl=0.4"] + k, "v10g")["rho"]
+                                  - ref))) for k in ([], RELAX)]
+        gains.append(e[1] / e[0])
+        good &= e[1] <= 0.95 * e[0]
+    check("FCT relaxation: S2MAX smooth cfl 0.4, L1(relaxed) / L1(plain) <= 0.95 (N = 100, 200, 400)", good,
+          " ".join(f"{g:.3f}" for g in gains))
+    # fctrelax=0 is the plain run (same output file as without the key)
+    same = all(run_pos(t, N, ["dose=lw", "s2=0.75"] + S.FIX2 + e + ["fctrelax=0"], "v10z")["bytes"]
+               == run_pos(t, N, ["dose=lw", "s2=0.75"] + S.FIX2 + e, "v10y")["bytes"]
+               for t, N, e in (("sod", 200, []), ("smooth", 100, ["cfl=0.4"])))
+    check("FCT relaxation: fctrelax=0 writes the output file of the run without the key", same, "sod, smooth cfl 0.4")
+    # refusals
+    lw2 = ["dose=lw"] + S.FIX2
+    refused = ((lw2 + ["fctrelax=-0.1"], "fctrelax=-0.1", "fct_relax must be finite and >= 0"),
+               (lw2 + ["fctrelax=inf"], "fctrelax=inf", "fct_relax must be finite and >= 0"),
+               (lw2 + ["fctrelax=nan"], "fctrelax=nan", "fct_relax must be finite and >= 0"),
+               (lw2 + ["fctrelax=0.25x"], "fctrelax=0.25x", "bad value fctrelax=0.25x"),
+               (lw2 + ["fctrelax=0.25", "fct=0"], "fct=0", "it needs fct=1"),
+               (lw2 + ["fctrelax=0.25", "fctratio=1.5"], "fctratio=1.5", "fct_relax_ratio must be in [0, 1]"),
+               (lw2 + ["fctrelax=0.25", "fctratio=-0.5"], "fctratio=-0.5", "fct_relax_ratio must be in [0, 1]"))
+    res, good = [], True
+    for keys, drop, msg in refused:
+        args = [S.BIN, "sod", "50", "ldo"]
+        out = f"out={os.path.join(S.RUNS, 'v10_ref.bin')}"
+        r = subprocess.run(args + keys + [out], capture_output=True, text=True)
+        r0 = subprocess.run(args + [k for k in keys if k != drop] + [out], capture_output=True, text=True)
+        ok_ = r.returncode == 2 and msg in r.stderr and r0.returncode == 0
+        good &= ok_
+        note = '' if ok_ else ' (' + r.stderr.strip() + f'; without it: {r0.returncode})'
+        res.append(f"[{drop}]:{r.returncode}{note}")
+    check("FCT relaxation: refused configurations exit with status 2 (their rule's message; without the key they run)",
+          good, " ".join(res))
 
 
 def main():
@@ -769,6 +859,8 @@ def main():
 
     # 9. output mapping on the exact joint set, round 2 (learned/SPEC.md, section 12)
     check_map2(check, nets)
+    # 10. FCT bounds relaxed at smooth extrema, round 3 (learned/SPEC.md, section 13)
+    check_relax(check, nets)
     print("ALL PASS" if ok else "SOME CHECKS FAILED")
     return 0 if ok else 1
 

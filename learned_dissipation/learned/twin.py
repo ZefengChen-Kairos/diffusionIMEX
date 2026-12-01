@@ -259,6 +259,10 @@ class Opts:
                                   # outside); pass: straight-through toward the inside (a gradient that would move the
                                   # clamped value back inside passes, the other one is 0), so a level that sits below
                                   # the frontier can still be raised where more dissipation lowers the loss (round 3)
+    # FCT bounds at smooth extrema (SPEC section 13; ldo1d::Params fct_relax, fct_relax_ratio)
+    fct_relax: float = 0.0        # fctrelax=<kappa>: raise (lower) the density bound of a cell by kappa |c| next to a
+                                  # local maximum (minimum) of rho^n, c = minmod of the 3 second differences (0: off)
+    fct_relax_ratio: float = 0.5  # fctratio=<sigma>: only where min |d| >= sigma max |d| (smooth curvature)
 
     def __post_init__(self):
         self.validate()
@@ -322,6 +326,13 @@ class Opts:
             ok = False
         if not ok:
             raise ValueError(f"pos_newton must be an integer >= 1 (got {self.pos_newton!r})")
+        # SPEC section 13
+        if not (math.isfinite(self.fct_relax) and self.fct_relax >= 0.0):
+            raise ValueError(f"fct_relax must be finite and >= 0 (got {self.fct_relax!r})")
+        if self.fct_relax > 0.0 and not self.fct:
+            raise ValueError("fct_relax relaxes the FCT bounds; it needs fct=True")
+        if not (0.0 <= self.fct_relax_ratio <= 1.0):
+            raise ValueError(f"fct_relax_ratio must be in [0, 1] (got {self.fct_relax_ratio!r})")
 
 
 HOST_FIX = dict(cons_energy=True, picard=3)     # ce=1 picard=3 (jacobi=1 warm=1 only affect the C++ GMRES): round 1
@@ -417,7 +428,8 @@ def parse_keys(keys):
         if not math.isfinite(v):
             raise ValueError(f"s2_frontier must be finite (got s2f={v!r})")
         o["s2_frontier"] = v
-    for key, name in (("peps", "p_eps"), ("ptheta", "pos_theta"), ("pm0", "pos_M0")):
+    for key, name in (("peps", "p_eps"), ("ptheta", "pos_theta"), ("pm0", "pos_M0"), ("fctrelax", "fct_relax"),
+                      ("fctratio", "fct_relax_ratio")):
         if key in kv:
             o[name] = _strtod(key, kv.pop(key))
     if "pnewton" in kv:                               # main_ldo1d: strtod, then an integer in [1, 1e9]
@@ -877,6 +889,19 @@ def advective_flux(S, lam, eps, steps, params, dv, grid, opts, want=None):
                          jnp.maximum(rhoL, rhoL[ip1]))
         mn = jnp.minimum(jnp.minimum(jnp.minimum(r[im1], r), jnp.minimum(r[ip1], rhoL[im1])),
                          jnp.minimum(rhoL, rhoL[ip1]))
+        if opts.fct_relax > 0.0:   # SPEC section 13: relaxed bounds at smooth extrema of rho^n
+            d2 = r[im1] - 2.0 * r + r[ip1]
+            dm, dp = d2[im1], d2[ip1]
+            neg = (dm < 0.0) & (d2 < 0.0) & (dp < 0.0)
+            pos = (dm > 0.0) & (d2 > 0.0) & (dp > 0.0)
+            c = jnp.where(pos, jnp.minimum(jnp.minimum(dm, d2), dp),
+                          jnp.where(neg, jnp.maximum(jnp.maximum(dm, d2), dp), 0.0))
+            big = jnp.maximum(jnp.maximum(jnp.abs(dm), jnp.abs(d2)), jnp.abs(dp))
+            c = jnp.where(jnp.abs(c) < opts.fct_relax_ratio * big, 0.0, c)
+            lmx = (r >= r[im1]) & (r >= r[ip1])
+            lmn = (r <= r[im1]) & (r <= r[ip1])
+            mx = jnp.where((c < 0.0) & (lmx[im1] | lmx | lmx[ip1]), mx - opts.fct_relax * c, mx)
+            mn = jnp.where((c > 0.0) & (lmn[im1] | lmn | lmn[ip1]), mn - opts.fct_relax * c, mn)
         mn = jnp.maximum(mn, RHO_MIN)
         inL = lam * Ar[:-1]
         inR = -lam * Ar[1:]

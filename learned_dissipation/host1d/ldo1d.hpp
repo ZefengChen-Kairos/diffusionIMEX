@@ -93,6 +93,11 @@ struct Params {
     bool map2 = false;                    // dose=net: the round-2 mapping (corner interior, frontier mu_min(x0, s2))
     double s2_frontier = std::numeric_limits<double>::quiet_NaN();   // doses host|lw|lxf|const: s2 = c (1 - x0^2)
                                           // on the exact set, mu raised to mu_min(x0, s2) (NaN: off)
+    // FCT bounds at smooth extrema (learned/SPEC.md, section 13)
+    double fct_relax = 0.0;               // kappa: relax the density bounds by kappa |minmod of 3 second differences|
+                                          // near a local extremum of rho^n (0: off, every result unchanged)
+    double fct_relax_ratio = 0.5;         // sigma: only where min |d| >= sigma max |d| over the 3 second differences
+                                          // (the curvature is smooth there; MOOD's u2 test uses 1/2)
 };
 
 // Round-2 output mapping (learned/SPEC.md, section 12): s2 in [kS2Lo, kS2CapFactor (1 - x0^2)]. The cap lies below the
@@ -229,6 +234,12 @@ inline void check_config(const Params& P) {
     if (!(P.pos_M0 > 1.0 / (GAMMA - 1.0) && std::isfinite(P.pos_M0)))
         throw std::invalid_argument("ldo1d: pos_M0 must be finite and > 1/(gamma - 1)");
     if (P.pos_newton < 1) throw std::invalid_argument("ldo1d: pos_newton must be >= 1");
+    if (!(P.fct_relax >= 0.0 && std::isfinite(P.fct_relax)))
+        throw std::invalid_argument("ldo1d: fct_relax must be finite and >= 0");
+    if (P.fct_relax > 0.0 && !P.fct)
+        throw std::invalid_argument("ldo1d: fct_relax relaxes the FCT bounds; it needs fct=1");
+    if (!(P.fct_relax_ratio >= 0.0 && P.fct_relax_ratio <= 1.0))
+        throw std::invalid_argument("ldo1d: fct_relax_ratio must be in [0, 1]");
 }
 
 struct Stats {
@@ -260,6 +271,11 @@ struct Stats {
     double pos_M_max = 0.0;                // largest slope used (M of a solve, M_f of a final pressure)
     long pos_relax_cells = 0;              // cells relaxed by the floor relaxation (debt cells), summed over steps
     double pos_relax_energy = 0.0;         // kinetic energy turned into internal energy by it, sum of R dx over steps
+    // FCT bounds at smooth extrema (learned/SPEC.md, section 13; only with Params::fct_relax > 0)
+    long relax_cells = 0;                  // cells whose upper or lower density bound was raised (lowered), summed
+                                           // over steps
+    double relax_excess = 0.0;             // max over cells and steps of the limited density beyond the unrelaxed
+                                           // bounds, relative to max(1, |unrelaxed upper bound|)
 };
 
 // s2 range of the output mapping (learned/SPEC.md, section 4). [nu^2, mu_upper] x [s2_lo, s2_hi] lies inside the
@@ -601,15 +617,42 @@ inline void advective_flux(const State& S, const Params& P, double dt, Ctx& cx,
 
     // --- Zalesak FCT on density (bounds from rho^n and the low-order rho^L over {i-1,i,i+1}) ---
     Vec alpha(N + 1, 1.0);
-    Vec bmax, bmin;
+    Vec bmax, bmin, bmax0, bmin0;
     if (P.fct) {
         Vec rhoL(N), Pp(N), Pm(N), Rp(N, 1.0), Rm(N, 1.0);
         bmax.assign(N, 0.0); bmin.assign(N, 0.0);
         for (int i = 0; i < N; ++i) rhoL[i] = S.rho[i] - lam * (Fr[i + 1] - Fr[i]);
         Ext rl{rhoL, N, H.bc};
+        // section 13: second differences d_i of rho^n and the local maxima / minima of rho^n (relaxation only)
+        const bool relax = P.fct_relax > 0.0;
+        Vec d2, lmax, lmin;
+        if (relax) {
+            d2.resize(N); lmax.resize(N); lmin.resize(N);
+            bmax0.assign(N, 0.0); bmin0.assign(N, 0.0);
+            for (int i = 0; i < N; ++i) {
+                d2[i] = r(i - 1) - 2.0 * r(i) + r(i + 1);
+                lmax[i] = (r(i) >= r(i - 1) && r(i) >= r(i + 1)) ? 1.0 : 0.0;
+                lmin[i] = (r(i) <= r(i - 1) && r(i) <= r(i + 1)) ? 1.0 : 0.0;
+            }
+        }
+        Ext dd{d2, N, H.bc}, lx{lmax, N, H.bc}, ln{lmin, N, H.bc};
         for (int i = 0; i < N; ++i) {
             double mx = std::max({r(i - 1), r(i), r(i + 1), rl(i - 1), rl(i), rl(i + 1)});
             double mn = std::min({r(i - 1), r(i), r(i + 1), rl(i - 1), rl(i), rl(i + 1)});
+            if (relax) {
+                bmax0[i] = mx; bmin0[i] = std::max(mn, RHO_MIN);
+                // c = minmod(d_{i-1}, d_i, d_{i+1}): non-zero only where the curvature has one sign over i-2..i+2
+                const double dm = dd(i - 1), d0 = dd(i), dp = dd(i + 1);
+                double c = 0.0;
+                if (dm > 0.0 && d0 > 0.0 && dp > 0.0) c = std::min({dm, d0, dp});
+                else if (dm < 0.0 && d0 < 0.0 && dp < 0.0) c = std::max({dm, d0, dp});
+                // smooth curvature only: the smallest |d| at least sigma times the largest
+                if (std::fabs(c) < P.fct_relax_ratio * std::max({std::fabs(dm), std::fabs(d0), std::fabs(dp)})) c = 0.0;
+                bool hit = false;
+                if (c < 0.0 && lx(i - 1) + lx(i) + lx(i + 1) > 0.0) { mx -= P.fct_relax * c; hit = true; }
+                if (c > 0.0 && ln(i - 1) + ln(i) + ln(i + 1) > 0.0) { mn -= P.fct_relax * c; hit = true; }
+                if (hit) cx.st.relax_cells++;
+            }
             mn = std::max(mn, RHO_MIN);
             bmax[i] = mx; bmin[i] = mn;
             const double inL = lam * Ar[i], inR = -lam * Ar[i + 1];          // anti-diffusive inflow into cell i
@@ -664,6 +707,10 @@ inline void advective_flux(const State& S, const Params& P, double dt, Ctx& cx,
             const double rn = S.rho[i] - lam * (Fr[i + 1] - Fr[i]);
             const double sc = std::max(1.0, std::fabs(bmax[i]));
             cx.st.fct_viol = std::max(cx.st.fct_viol, std::max(rn - bmax[i], bmin[i] - rn) / sc);
+            if (!bmax0.empty()) {   // section 13: how far the relaxation let the density go past the plain bounds
+                const double sc0 = std::max(1.0, std::fabs(bmax0[i]));
+                cx.st.relax_excess = std::max(cx.st.relax_excess, std::max(rn - bmax0[i], bmin0[i] - rn) / sc0);
+            }
         }
     }
 }

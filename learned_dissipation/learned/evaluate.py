@@ -196,6 +196,9 @@ def evaluate(args):
     W = os.path.abspath(args.weights)
     methods = base_methods(args.round)
     methods[args.label] = ("ldo", ["dose=net", f"weights={W}"] + (RS.FIX if args.round == 1 else ["map2=1"] + RS.FIX2))
+    if args.fct_relax:   # SPEC section 13: every method of the operator on the host with the relaxed FCT bounds
+        rk = [f"fctrelax={args.fct_relax!r}", f"fctratio={args.fct_ratio!r}"]
+        methods = {k: (m, o + rk if m == "ldo" else o) for k, (m, o) in methods.items()}
     cases = RS.cases(False)
     n_expected = len(cases)
     if [c["name"] for c in cases] != suite_names():
@@ -299,6 +302,11 @@ def main():
     ap.add_argument("--extra-N", default="100,200,800")
     ap.add_argument("--extra-cfl", default="", help="the Riemann problems again at N = 400 with these cfl numbers")
     ap.add_argument("--from-json", default=None, help="recompute summary and table from stored results")
+    ap.add_argument("--fct-relax", type=float, default=0.0,
+                    help="rounds 2-3: every method of the operator (LW-FCT, EV-FCT, S2MAX, the control, the network) "
+                         "with the FCT bounds relaxed at smooth extrema by this kappa (SPEC section 13); host and MEC "
+                         "unchanged")
+    ap.add_argument("--fct-ratio", type=float, default=0.5, help="with --fct-relax: the curvature ratio sigma")
     args = ap.parse_args()
     if (args.weights is None) == (args.from_json is None):
         ap.error("give either the weights or --from-json")
@@ -306,10 +314,14 @@ def main():
         ap.error("--round 1|2|3 is required: rounds 1 and 2-3 map the network outputs differently")
     if args.from_json is None and args.label is None:
         args.label = "NET"
+    if args.fct_relax and (args.from_json or args.round == 1):
+        ap.error("--fct-relax evaluates rounds 2-3 (not with --from-json)")
     if args.label is not None and (args.label in RESERVED or args.label.startswith("_")):
         ap.error(f"--label {args.label}: the baseline names and names starting with '_' are reserved")
     res, ok_all, n_expected, W = from_json(args) if args.from_json else evaluate(args)
     summary = summarize(res, args.label, W, ok_all, n_expected)
+    if args.fct_relax:
+        summary["fct_relax"] = dict(kappa=args.fct_relax, sigma=args.fct_ratio)
     print(json.dumps(summary))
     if args.out:
         with open(args.out, "w") as f:
@@ -326,6 +338,9 @@ def write_md(res, label, summary, path):
     c1 = summary["geo_mean_contacts_once"]
     host = ("round-2 host: host fix with pressure positivity and the floor relaxation, Mach guard; map2"
             if has_front else "host fix, Mach guard")   # only round 2 has the control LW+s2f0.85
+    if summary.get("fct_relax"):
+        host += (f"; FCT bounds relaxed at smooth extrema, kappa {summary['fct_relax']['kappa']:g}, sigma "
+                 f"{summary['fct_relax']['sigma']:g}")
     lines = [f"# 1D suite: L1(rho) of the learned dose `{label}` ({host})", "",
              f"weights: `{os.path.relpath(summary['weights'], ROOT) if os.path.isabs(summary['weights']) else summary['weights']}`; "
              f"all run checks passed: {summary['all_checks_ok']}", "",

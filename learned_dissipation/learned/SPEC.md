@@ -1,4 +1,4 @@
-# Learned dose, rounds 1 and 2: specification
+# Learned dose, rounds 1-3: specification
 
 This file is the contract between the C++ operator (`host1d/ldo1d.hpp`, `host1d/ldo_net.hpp`, `host1d/main_ldo1d.cpp`)
 and the differentiable JAX twin (`learned/twin.py`). Both must implement exactly what is written here; the golden test
@@ -6,7 +6,8 @@ and the differentiable JAX twin (`learned/twin.py`). Both must implement exactly
 
 Round 1 learns two channels per face: the dissipation level `a` and the dispersion coefficient `s2` (sigma_2).
 Round 2 adds pressure positivity with a floor relaxation (section 11) and the output mapping on the exact joint set
-(section 12); FCT bound relaxation is not done yet. Everything learned runs on the first-order host with the host fix
+(section 12). Round 3 changes the training (one training-only derivative of the twin, section 12) and adds an optional
+relaxation of the FCT bounds at smooth extrema (section 13). Everything learned runs on the first-order host with the host fix
 (`ce=1 jacobi=1 warm=1 picard=3`) and its Mach guard (section 4), which is on by default with the host fix.
 
 ## 1. Face stencil and primitive values
@@ -805,3 +806,77 @@ radius `<= 1 + 1e-9` inside the domain.
     solves (other cases reported);
   - the C++ Fourier matrix at frontier points (`dose=lw s2f=c`, `c` in {1, 1.45}) inside the validated domain;
   - the refusals.
+
+## 13. FCT bounds at smooth extrema (round 3)
+
+The Zalesak FCT of section 5 keeps the limited density of cell `i` inside
+
+    rho_i^max = max of rho^n and rho^L over {i-1, i, i+1},   rho_i^min = max(RHO_MIN, min of the same).
+
+A smooth maximum moving across the grid raises the largest cell average: a parabola with second difference `d`
+(`d = rho_{i-1} - 2 rho_i + rho_{i+1}` of its cell averages), translated by `nu` cells in one step, raises it by
+`(|d| / 2) nu (1 - nu)` when it starts on a cell face (up to `|d| / 8`). The plain bounds forbid that, so FCT clips
+smooth extrema, step after step (terracing). On the smooth suite case at cfl 0.4 this costs S2MAX 9-20 % of its L1
+error (N = 100-400; FCT off: 0.909, 0.842, 0.796 of FCT on), concentrated at the maximum; at cfl 0.95 nothing, and on
+the single-mode entropy wave of the resolution study nothing measurable (`learned/ROUND3.md`).
+
+### Relaxed bounds (`fctrelax=<kappa>`, `Params::fct_relax`; `fctratio=<sigma>`, `Params::fct_relax_ratio`)
+
+Off by default (`kappa = 0`): then nothing below is evaluated and every result is unchanged bit for bit. With
+`kappa > 0`, per step, from `rho^n` (the stored density, not floored; the boundary extension `Ext` of the host for
+every index below):
+
+    d_i = rho_{i-1} - 2 rho_i + rho_{i+1}                                  (evaluated left to right)
+    c_i = min(d_{i-1}, d_i, d_{i+1})  if all three > 0
+          max(d_{i-1}, d_i, d_{i+1})  if all three < 0                     (minmod: the curvature has one sign over
+          0                           otherwise                            the five cells i-2..i+2)
+    c_i = 0  if |c_i| < sigma max(|d_{i-1}|, |d_i|, |d_{i+1}|)             (smooth curvature only; default sigma = 1/2)
+    max_j = rho_j >= rho_{j-1} and rho_j >= rho_{j+1},   min_j = rho_j <= rho_{j-1} and rho_j <= rho_{j+1}
+    rho_i^max = rho_i^max - kappa c_i   if c_i < 0 and (max_{i-1} or max_i or max_{i+1})
+    rho_i^min = rho_i^min - kappa c_i   if c_i > 0 and (min_{i-1} or min_i or min_{i+1})     (before the RHO_MIN floor)
+
+and the FCT of section 5 runs with these bounds (the ratios `Q^+- / P^+-`, the factor per face, the bound check
+`fct_viol` of header slot 16).
+
+- **Why the conditions.** Without the ratio test (sigma = 0), the relaxation acted on the dispersive wiggles behind
+  shocks: their curvature has one sign over three cells, and a relaxation proportional to it lets them grow step by
+  step. Lax got 13-41 % worse with every dose, Toro3 with LW-FCT up to 8.7 times. The ratio test is MOOD's `u2` test
+  (Diot, Clain and Loubere 2012): a cosine with `m` cells per wavelength has `|d_{i+-1}| / |d_i| = cos(2 pi / m)` at its
+  extremum, so sigma = 1/2 keeps extrema resolved by about 6 cells or more and rejects the 2-5-cell wiggles; on Lax and
+  Toro3 (LW-FCT, N = 400) the median ratio of the cells the unrelaxed conditions would relax is 0.09-0.11.
+- **Only next to an extremum.** In monotone regions the plain bounds do not bind; the extremum condition keeps the
+  relaxation away from the feet and tops of smeared jumps, where the curvature has one sign over a few cells.
+- **The amount.** `kappa |c|` with `kappa >= 1/8` covers the exact translation of a parabola for every `nu`
+  (`|c| = |d|` for a parabola). Nothing else bounds the excess; there is no relative cap.
+
+### What it changes
+
+- The limited density respects the relaxed bounds (`fct_viol` to round-off); positivity is unchanged
+  (`rho^min >= RHO_MIN`).
+- Conservation, the face factors `alpha_f in [0, 1]` and the effective pair `(mu_eff, s2_eff)` inside the joint set
+  (section 5) are unchanged: the relaxation changes only how far `alpha_f` may go toward 1.
+- The density may now exceed the plain local bounds by up to `kappa |c|` per step at a smooth extremum (reported).
+
+### Diagnostics (C++ only; `Stats::relax_cells`, `Stats::relax_excess`)
+
+With `kappa > 0` `main_ldo1d` prints `fct relaxation: kappa=.. relax_cells=.. relax_excess=..`: the cells whose bound
+was relaxed, summed over steps, and the largest excess of the limited density over the plain bounds, relative to
+`max(1, |rho^max|)`, over all cells and steps.
+
+### Twin
+
+`Opts.fct_relax` and `Opts.fct_relax_ratio` (`parse_keys`: `fctrelax=`, `fctratio=`), the same operations in the same
+order (`mx - kappa c`, `mn - kappa c`). The conditions are discrete (no gradient); the relaxed bound enters the Zalesak
+ratios, so with `fct_grad = 'reg'` the pad `fct_grad_delta * mx` uses the relaxed `mx`.
+
+### Refused
+
+`kappa` negative or not finite; `kappa > 0` with `fct=0`; `sigma` outside [0, 1]; a malformed number (exit status 2 in
+`main_ldo1d`, `ValueError` in the twin).
+
+### Tests
+
+- **Golden test (part 9).** `fctrelax=0.25` (sigma 1/2) with LW-FCT, S2MAX and the random network `net1` under map2,
+  round-2 host, N = 200: smooth at cfl 0.4 and 0.95, sod, lax, toro3 and the periodic rp of part 7. Teacher forcing
+  against the C++ as in part 2; on smooth flow the relaxation must act; wherever no bound is relaxed in the whole run,
+  the run must equal the run with the plain bounds bit for bit.

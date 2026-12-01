@@ -278,6 +278,8 @@ def cpp_run(test, N, keys, tag, trace=False, dump=False, timeout=600):
             d["guard_steps"] = int(line.split("guarded steps ")[1].split()[0])
         if line.startswith("positivity:"):   # SPEC section 11: key=value pairs, doubles in %.17g
             d["pos"] = {k: float(v) for k, v in (tok.split("=", 1) for tok in line.split()[1:])}
+        if line.startswith("fct relaxation:"):   # SPEC section 13: kappa, relax_cells, relax_excess
+            d["relax"] = {k: float(v) for k, v in (tok.split("=", 1) for tok in line.split()[2:])}
     with open(out, "rb") as f:
         d["bytes"] = f.read()
     n = d["N"]
@@ -462,6 +464,54 @@ def map2_list(nets):
     return cases
 
 
+# SPEC section 13, golden test (part 9): the FCT bounds relaxed at smooth extrema, fctrelax=0.25 (sigma: the default
+# 0.5), round-2 host FIX2, N = 200, the tests' default T; (label name, test, test keys, cfl, relaxation expected): on
+# smooth flow the relaxation must act (relax_cells > 0); wherever it never acts the run must equal the run with the
+# plain bounds bit for bit
+RELAX_TESTS = (("smooth", "smooth", (), 0.4, True), ("smooth", "smooth", (), 0.95, True),
+               ("sod", "sod", (), None, False), ("lax", "lax", (), None, False), ("toro3", "toro3", (), None, False),
+               ("rp periodic", "rp", RP_PERIODIC, None, False))
+RELAX_DOSES = (["dose=lw"], None), (S2MAX, None), (["dose=net", "map2=1"], 1)
+RELAX_KEYS = ["fctrelax=0.25"]
+
+
+def relax_list(nets):
+    cases = []
+    for name, test, extra, cfl, active in RELAX_TESTS:
+        for dose, net in RELAX_DOSES:
+            c = make_case(test, 200, dose + RELAX_KEYS, True, cfl=cfl, net=net, nets=nets, extra=extra, name=name,
+                          pos="fix2")
+            c.update(relax=True, relax_expect_active=active)
+            cases.append(c)
+    return cases
+
+
+def relax_checks(c, cpp):
+    """Part 9 (SPEC section 13): (a) where no bound was relaxed in the whole run (relax_cells = 0), the run equals the
+    run with the plain bounds bit for bit (final state, steps, header); (b) on smooth flow the relaxation acts."""
+    base, r0 = cpp["base"], cpp["relax0"]
+    rc = int(base["relax"]["relax_cells"])
+    same = bool(base["steps"] == r0["steps"] and all(np.array_equal(base[f], r0[f]) for f in FIELDS)
+                and base["bytes"] == r0["bytes"])
+    res = dict(relax_cells=rc, relax_excess=float(base["relax"]["relax_excess"]), same_as_plain=same,
+               max_drho_vs_plain=float(np.max(np.abs(base["rho"] - r0["rho"]))),
+               l1_rho_change=float(np.mean(np.abs(base["rho"] - r0["rho"]))))
+    ok = dict(relax_off=(rc > 0) or same, relax_active=(rc > 0) or not c["relax_expect_active"])
+    return res, ok
+
+
+def print_relax_table(rows):
+    print("\n  relaxation (C++): cells with a relaxed bound (summed over steps), the largest excess over the plain "
+          "bounds (relative), and the change of the final density against the run with the plain bounds")
+    print(f"  {'case':52s} {'cells':>7s} {'excess':>9s} {'max|drho|':>10s} {'same':>5s}")
+    for r in rows:
+        x = r.get("relax")
+        if x is None:
+            continue
+        print(f"  {r['label']:52s} {x['relax_cells']:7d} {x['relax_excess']:9.1e} {x['max_drho_vs_plain']:10.1e} "
+              f"{'yes' if x['same_as_plain'] else 'no':>5s}")
+
+
 PERTURBED = ("ulp1", "ulp2", "gtol10")
 
 
@@ -485,6 +535,8 @@ def cpp_jobs(c, S_setup_cfl):
         jobs.append(("pos0", round1_keys(c["keys"]), False))
     if c.get("paper_report"):
         jobs.append(("paper", [k for k in c["phys"] if k != "prelax=1"], False))
+    if c.get("relax"):   # SPEC section 13: the same run with the plain bounds
+        jobs.append(("relax0", [k for k in c["keys"] if not k.startswith(("fctrelax=", "fctratio="))], False))
     return jobs
 
 
@@ -937,6 +989,10 @@ def run_case(c, cpp, workers=3):
     if c.get("map2_role"):   # SPEC section 12 (part 8)
         map2_res, map2_ok = map2_checks(c, D_cpp, D_op, tf, near_sub)
         ok.update(map2_ok)
+    relax_res = None
+    if c.get("relax"):   # SPEC section 13 (part 9)
+        relax_res, relax_ok = relax_checks(c, cpp)
+        ok.update(relax_ok)
     res = dict(label=c["label"], test=c["test"], N=c["N"], fix=c["fix"], gtol=c["gtol"], keys=" ".join(c["keys"]),
                steps_cpp=base["steps"], steps_twin=n, steps_twin_ulp=n1,
                steps_cpp_perturbed={j: cpp[j]["steps"] for j in PERTURBED}, spreads=spreads,
@@ -961,7 +1017,7 @@ def run_case(c, cpp, workers=3):
                diag_twin=dict(mean_a=info["mean_a"], mean_s2=info["mean_s2"], below=info["below_frac"],
                               limited=info["limited_frac"], viol_joint=info["viol_joint"], fct_viol=info["fct_viol"],
                               clip_p=info["clip_p"]),
-               pos=pos_res, map2=map2_res, ok=ok, passed=all(ok.values()))
+               pos=pos_res, map2=map2_res, relax=relax_res, ok=ok, passed=all(ok.values()))
     if c.get("keep_states"):   # final states for comparisons between cases (part 8); not written to the JSON file
         res["_states"] = dict(cpp={f: np.asarray(base[f]) for f in FIELDS}, twin=dict(zip(FIELDS, (r, u, p))))
         res["map2_group"], res["map2_role"] = c["map2_group"], c["map2_role"]
@@ -1044,6 +1100,8 @@ def run_cases(cases, title, workers):
         print_pos_table(rows)
     if any(r.get("map2") is not None for r in rows):
         print_map2_table(rows)
+    if any(r.get("relax") is not None for r in rows):
+        print_relax_table(rows)
     return rows
 
 
@@ -1452,7 +1510,10 @@ GRAD_PROBLEMS = (("sod", "sod", {}, "HOST_FIX", 30, "rho", {}, GRAD_NET),
                  ("rp asym", "rp", GRAD_RP, "HOST_FIX2", None, "rho,p,q", {}, GRAD_NET),
                  ("rp asym prelax=0", "rp", GRAD_RP, "HOST_FIX2_PAPER", None, "rho,p,q", {}, GRAD_NET),
                  ("rp asym map2", "rp", GRAD_RP, "HOST_FIX2", None, "rho,p,q", MAP2_OPTS, GRAD_NET_FLOOR),
-                 ("sod map2", "sod", {}, "HOST_FIX2", 30, "rho", MAP2_OPTS, GRAD_NET_BEYOND))
+                 ("sod map2", "sod", {}, "HOST_FIX2", 30, "rho", MAP2_OPTS, GRAD_NET_BEYOND),
+                 # SPEC section 13: the relaxed FCT bounds (smooth at cfl 0.4, where the plain bounds clip the maximum)
+                 ("smooth map2 fctrelax", "smooth", {"cfl": 0.4}, "HOST_FIX2", 30, "rho",
+                  dict(MAP2_OPTS, fct_relax=0.25), GRAD_NET_BEYOND))
 
 
 def rollout_dumps(params, S0, su, opts, dts):
@@ -1885,8 +1946,9 @@ def main():
     poss = sel(pos_list(nets)) if "pos" not in skip else []
     leblanc = sel([leblanc_case()]) if "pos" not in skip else []
     maps = sel(map2_list(nets)) if "map2" not in skip else []
+    relaxs = sel(relax_list(nets)) if "relax" not in skip else []
     tests = sorted({(c["test"], c["N"], tuple(sorted(T.parse_keys(c["phys"])[1].items())))
-                    for c in cases + ups + poss + leblanc + maps})
+                    for c in cases + ups + poss + leblanc + maps + relaxs})
     init_rows = initial_data([(t, N, dict(over)) for t, N, over in tests] + [
         ("wave", 64, dict(k=3.0, amp=0.1)), ("wave", 32, dict(k=15.0, amp=1e-6, var="u", M=2.0)),
         ("wave", 32, dict(k=7.0, amp=-1e-7, var="p", M=0.01))])
@@ -1915,6 +1977,11 @@ def main():
             r.pop("_states", None)
         res["map2"] = dict(cases=rows, s2max=eq)
         ok &= all(r["passed"] for r in rows) and eq["passed"]
+    if relaxs:
+        res["relax"] = run_cases(relaxs, "9. FCT bounds relaxed at smooth extrema (SPEC section 13): fctrelax=0.25, "
+                                         "lw, S2MAX (lw s2=0.75) and the random net1 with map2=1; round-2 host",
+                                 args.workers)
+        ok &= all(r["passed"] for r in res["relax"])
     if "fourier" not in skip:
         res["fourier"] = fourier_test(args.workers)
         ok &= res["fourier"]["passed"]

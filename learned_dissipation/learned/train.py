@@ -669,6 +669,12 @@ def main():
     ap.add_argument("--sel-alt", action="store_true",
                     help="round 2: also score every checkpoint on the other selection set (diagnostic, logged as sel_alt)")
     ap.add_argument("--save-ckpts", action="store_true", help="save the weights at every validation (ckpt/itNNNNN.txt)")
+    ap.add_argument("--fct-relax", type=float, default=0.0,
+                    help="rounds 2-3: relax the FCT bounds at smooth extrema by this kappa (SPEC section 13; twin "
+                         "Opts.fct_relax) for every method of the run: the network, the loss normalisation, LW-FCT and "
+                         "the selection baselines (0: off, the runs of r2b-r3)")
+    ap.add_argument("--fct-ratio", type=float, default=0.5,
+                    help="with --fct-relax: the curvature ratio sigma of the relaxation (Opts.fct_relax_ratio)")
     args = ap.parse_args()
     rnd = args.round
     if rnd == 1 and (args.clamp_grad is not None or args.periodic is not None or args.riemann is not None):
@@ -683,16 +689,30 @@ def main():
         args.baseline = "lw" if rnd == 1 else "s2max"
     if rnd == 1 and args.baseline not in BASELINES:
         ap.error("--baseline front085 needs --round 2")
-    opts_net = OPTS_NET if rnd == 1 else T.Opts(dose="net", map2=True, clamp_grad=args.clamp_grad, **T.HOST_FIX2)
-    opts_lw = OPTS_LW if rnd == 1 else OPTS_LW2
-    base_opts = (BASELINES if rnd == 1 else BASELINES2)[args.baseline]
+    if rnd == 1 and args.fct_relax != 0.0:
+        ap.error("--fct-relax applies to rounds 2 and 3")
+    relax = dict(fct_relax=args.fct_relax, fct_relax_ratio=args.fct_ratio) if args.fct_relax != 0.0 else {}
+
+    def host(o):   # the run's host: the round-2 host, with the relaxed FCT bounds if asked (SPEC section 13)
+        return dataclasses.replace(o, **relax) if relax else o
+    opts_net = OPTS_NET if rnd == 1 else host(T.Opts(dose="net", map2=True, clamp_grad=args.clamp_grad, **T.HOST_FIX2))
+    opts_lw = OPTS_LW if rnd == 1 else host(OPTS_LW2)
+    base_opts = (BASELINES if rnd == 1 else {k: host(v) for k, v in BASELINES2.items()})[args.baseline]
     rho_w = (rnd >= 2)
     os.makedirs(args.out, exist_ok=True)
     n_dev = len(jax.devices())
     buckets = [b for b in (BUCKETS if rnd == 1 else BUCKETS2) if b.name in args.buckets.split(",")]
     assert args.batch % n_dev == 0 and args.val % n_dev == 0
+
+    def opts_dict(o):   # without the relaxation fields when it is off: the configurations of runs before it existed
+        d = dataclasses.asdict(o)
+        if not relax:
+            d.pop("fct_relax", None), d.pop("fct_relax_ratio", None)
+        return d
     cfg = dict(vars(args), n_dev=n_dev, buckets=[dataclasses.asdict(b) for b in buckets],
-               opts_net=dataclasses.asdict(opts_net), opts_base=dataclasses.asdict(base_opts), sizes=netio.SIZES)
+               opts_net=opts_dict(opts_net), opts_base=opts_dict(base_opts), sizes=netio.SIZES)
+    if not relax:
+        cfg.pop("fct_relax"), cfg.pop("fct_ratio")
     rs_path = os.path.join(args.out, "resume.pkl")
     resume = None
     if args.resume:   # the saved state of the last validation; the configuration must be the run's own
@@ -784,9 +804,9 @@ def main():
                 else:
                     alt, alt_base = probs, np.asarray(resume["alt_base"])
                 continue
-            base = selection_errors(probs, OPTS_S2MAX2)
-            front = selection_errors(probs, OPTS_FRONT2)
-            lwe = selection_errors(probs, OPTS_LW2)
+            base = selection_errors(probs, host(OPTS_S2MAX2))
+            front = selection_errors(probs, host(OPTS_FRONT2))
+            lwe = selection_errors(probs, host(OPTS_LW2))
             if not np.all(np.isfinite(base) & (base > 0.0)):   # a ratio to an inf or 0 baseline is no score
                 raise RuntimeError(f"S2MAX run of the selection set {which!r} failed: errors {base.tolist()}")
             emit(dict(event="selection" if role == "sel" else "selection_alt", set=which,

@@ -54,6 +54,19 @@
 //       floored cells of the final pressures, Newton iterations summed and per-solve maximum, non-converged solves,
 //       smallest pressure, smallest Theorem 1 margin, largest slope (M and M_f), and the relaxed cells and the kinetic
 //       energy the relaxation turned into internal energy). Header slot 15 (p-floor clips) is 0 with pos=1.
+// FCT bounds at smooth extrema, round 3 (method ldo; learned/SPEC.md, section 13):
+//       fctrelax=<kappa> raise the upper density bound of the Zalesak FCT of a cell by kappa |c| where c < 0 and
+//                       the cell or a neighbour is a local maximum of rho^n (lower the lower bound by kappa c where
+//                       c > 0 next to a local minimum), c = minmod(d_{i-1}, d_i, d_{i+1}), d_i = rho_{i-1} - 2 rho_i +
+//                       rho_{i+1}, and c = 0 where |c| < sigma max(|d_{i-1}|, |d_i|, |d_{i+1}|); the lower bound is
+//                       floored at RHO_MIN afterwards. Default 0 (off: every result unchanged).
+//       fctratio=<sigma> the curvature ratio of fctrelax (default 0.5, in [0, 1]).
+//                       Refused (exit status 2): a negative or non-finite kappa, sigma outside [0, 1], a malformed
+//                       number, kappa > 0 with fct=0.
+//                       With kappa > 0 the run prints the line
+//         fct relaxation: kappa=.. relax_cells=.. relax_excess=..
+//       (cells with a relaxed bound, summed over steps; the largest excess of the limited density over the plain
+//       bounds, relative to max(1, |upper bound|)). Header slot 16 (FCT bound violation) refers to the relaxed bounds.
 // Every key must be one of those listed here (exit status 2 otherwise), and the keys of test rp (rL uL pL rR uR pR x0
 // bc) and of test wave (k amp var M u0) are refused on the other tests.
 // output file (out=): header of 20 doubles, then rho, u, p (N doubles each). Header: N xlo xhi eps steps |
@@ -107,7 +120,7 @@ int main(int argc, char** argv)
         "M", "T", "a", "amp", "bc", "ce", "cev", "cfl", "closure", "dose", "dump", "evmax", "fct", "gmaxit",
         "grestart", "gtol", "jacobi", "k", "mguard", "out", "p2cap", "pL", "pR", "peps", "picard", "pm0", "pnewton",
         "map2", "pos", "prelax", "ptheta", "s2f", "rL", "rR", "s2", "startup", "trace", "u0", "uL", "uR", "var", "warm", "weights",
-        "x0"};
+        "x0", "fctrelax", "fctratio"};
     for (const auto& kvp : kv)
         if (!known.count(kvp.first)) { std::fprintf(stderr, "unknown key %s\n", kvp.first.c_str()); return 2; }
     for (const char* key : {"rL", "uL", "pL", "rR", "uR", "pR", "x0", "bc"})
@@ -327,7 +340,10 @@ int main(int argc, char** argv)
             return 2;
         }
         P.pos_newton = (int)pnewton;
-        try {   // refused configurations (learned/SPEC.md, sections 4, 8, 11 and 12)
+        // FCT bounds at smooth extrema (learned/SPEC.md, section 13)
+        if (!(num("fctrelax", P.fct_relax, P.fct_relax) && num("fctratio", P.fct_relax_ratio, P.fct_relax_ratio)))
+            return 2;
+        try {   // refused configurations (learned/SPEC.md, sections 4, 8, 11, 12 and 13)
             ldo1d::check_config(P);
             if (!(P.host.cfl > 0.0 && P.host.cfl <= 1.0))
                 throw std::invalid_argument("ldo1d: cfl must be in (0, 1] (the band [nu^2, 1] is empty for nu > 1)");
@@ -385,6 +401,9 @@ int main(int argc, char** argv)
                         cx.st.pos_floored_solve, cx.st.pos_floored_final, cx.st.pos_newton, cx.st.pos_newton_max,
                         cx.st.pos_nonconv, cx.st.pos_min_p, cx.st.pos_margin, cx.st.pos_M_max, P.pos_relax ? 1 : 0,
                         cx.st.pos_relax_cells, cx.st.pos_relax_energy);
+        if (P.fct_relax > 0.0)
+            std::printf("fct relaxation: kappa=%.17g relax_cells=%ld relax_excess=%.17g\n", P.fct_relax,
+                        cx.st.relax_cells, cx.st.relax_excess);
         if (cx.want_dump) {
             const std::string& fn = kv["dump"];
             FILE* fd = std::fopen(fn.c_str(), "wb");
