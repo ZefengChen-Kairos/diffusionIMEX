@@ -129,8 +129,8 @@ Such stagnation problems were missing from the training data.
     reached at Mach 10; below 0.2 of it up to Mach 3).
 - **Defaults.** `train.py --round 3` sets all three. `--clamp-grad`, `--periodic` and `--riemann` select them one by
   one. The round-2 pools regenerate bit for bit.
-- **`--init-from`** starts from given weights (an 8-32-32-2 network, read with the checks of the C++ reader before
-  anything is written; not one of the run's own outputs, which the run deletes or overwrites); `--init-s2-corner`
+- **`--init-from`** starts from given weights (an 8-32-32-2 network, read as the C++ reader reads it, before
+  anything is written; not a file the run overwrites or deletes, nor one linked to such a file); `--init-s2-corner`
   zeroes the s2 channel (s2 = s2_c under map2). The warm start from R2 (section 3) is this. `--init-bias`,
   `--init-bias-s2` and `--init-gain` do not apply with it and are refused.
   - **R2 converted to map2.** Its hidden layers and level channel, with s2 at the corner. It reproduces R2's
@@ -151,9 +151,10 @@ Such stagnation problems were missing from the training data.
     relative recorded path is taken from the current directory or from any directory above `--out`).
   - **Fresh runs.** A fresh run refuses a directory that holds a run (its `config.json`). `--overwrite` replaces that
     run: its outputs, checkpoints included, are deleted first and `config.json` last, so none of them stays next to the
-    new run's (after an interrupted `--overwrite` the directory still holds a run). Unknown buckets, `--val-every 0`,
-    a batch larger than the pool, and a batch or validation set not divisible by the number of devices are refused
-    before anything is written.
+    new run's (after an interrupted `--overwrite` the directory still holds a run). Option values that would fail
+    later are refused before anything is written: unknown buckets, `--val-every` or `--val` below 1, a batch outside
+    1 to `--pool`, a batch or validation set not divisible by the number of devices, a negative `--iters` or `--seed`,
+    `--sel-N` below 3, and a non-finite or negative `--lr` or `--init-gain` (or a non-finite `--init-bias*`).
 
 **A design caveat.** The stagnation family and the warm start were chosen after seeing CollidingStreams, a suite case,
 fail. The well-resolved smooth data were chosen after seeing smooth at N = 400 fail. The selection set stays

@@ -24,9 +24,9 @@ set, --save-ckpts keeps the weights of every validation.
     point stays at rest, where the loss rewards dissipation behind the shocks.
 --clamp-grad, --periodic and --riemann select the changes one by one (ablations). --resume continues an interrupted
 run from its last validation, bit for bit as without the interruption if the code is unchanged (resume.pkl records the
-configuration and a fingerprint of the training code and the jax, jaxlib and numpy versions; a resume with others is
-reported, not refused; a resume.pkl written before these records is resumed unchecked, with a warning). A fresh run
-refuses a --out that holds a run (its config.json), unless --overwrite replaces it.
+run's configuration, which a resume must have, and a fingerprint of the training code and the jax, jaxlib and numpy
+versions, whose change is reported, not refused; a resume.pkl written before these records is resumed unchecked, with
+a warning). A fresh run refuses a --out that holds a run (its config.json), unless --overwrite replaces it.
 
 --round 2 reproduces round 2 (learned/ROUND2.md); --round 1 reproduces round 1 (learned/ROUND1.md), as described below.
 
@@ -663,8 +663,9 @@ def main():
     ap.add_argument("--riemann", type=int, choices=(2, 3), default=None,
                     help="rounds 2-3: the Riemann data of round 2 or 3 (round 3 adds stagnation problems)")
     ap.add_argument("--init-from", default=None,
-                    help="start from these weights (netio format, checked as by host1d/ldo_net.hpp, the sizes of "
-                         "netio.SIZES; not one of the run's own outputs in --out) instead of netio.init_lw; "
+                    help="start from these weights (netio format, read as host1d/ldo_net.hpp reads it, the sizes "
+                         "of netio.SIZES; not a file this run overwrites or deletes in --out, nor one linked to such a "
+                         "file) instead of netio.init_lw; "
                          "with --init-s2-corner the s2 channel's output weights and bias are set to 0, i.e. s2 = s2_c "
                          "under map2 (rounds 2-3; e.g. round 1's R2: its level channel, which adds dissipation behind "
                          "strong shocks, with the corner). --init-bias, --init-bias-s2 and --init-gain do not apply "
@@ -721,15 +722,17 @@ def main():
     if args.resume and args.overwrite:
         ap.error("--overwrite and --resume exclude each other (resume a run started with --overwrite without it)")
     if not args.resume and not args.overwrite and os.path.exists(os.path.join(args.out, "config.json")):
-        ap.error(f"--out {args.out} holds a run (config.json): continue it with --resume, replace it with --overwrite, "
-                 f"or choose another directory")
+        ap.error(f"--out {args.out} holds a run (config.json): "
+                 + ("continue it with --resume, " if os.path.exists(os.path.join(args.out, "resume.pkl")) else
+                    "it has no resume.pkl to continue from; ")
+                 + "replace it with --overwrite, or choose another directory")
     if args.resume:   # what a resume reads (checked before anything is written)
         if not os.path.exists(os.path.join(args.out, "config.json")):
             raise SystemExit(f"--resume: --out {args.out} holds no run (no config.json)")
         if not os.path.exists(os.path.join(args.out, "resume.pkl")):
             raise SystemExit(f"--resume: no {os.path.join(args.out, 'resume.pkl')}: the run stopped before its first "
-                             f"validation, or it predates resume.pkl. Start it again with --overwrite (which deletes "
-                             f"its outputs) or in another directory")
+                             f"validation, predates resume.pkl, or an interrupted --overwrite deleted it. Start it "
+                             f"again with --overwrite (which deletes its outputs) or in another directory")
         for name in ("log.jsonl", "pools.npz"):
             if not os.path.exists(os.path.join(args.out, name)):
                 raise SystemExit(f"--resume: no {os.path.join(args.out, name)}, which a resume needs")
@@ -759,23 +762,35 @@ def main():
         ap.error("--fct-ratio needs --fct-relax")
     relax = dict(fct_relax=args.fct_relax, fct_relax_ratio=args.fct_ratio) if args.fct_relax != 0.0 else {}
     n_dev = len(jax.devices())
-    if args.batch % n_dev or args.val % n_dev:
-        ap.error(f"--batch and --val must be multiples of the number of devices, {n_dev} (XLA_FLAGS)")
     known = [b.name for b in (BUCKETS if rnd == 1 else BUCKETS2)]
-    if any(n not in known for n in args.buckets.split(",")):
-        ap.error(f"--buckets {args.buckets}: the buckets are {','.join(known)}")
-    if args.val_every < 1:
-        ap.error("--val-every must be >= 1")
-    if not 1 <= args.batch <= args.pool:
-        ap.error("--batch must be in [1, --pool] (a batch draws its problems without replacement)")
+    init_values = [v for v in (args.init_bias, args.init_bias_s2, args.init_gain) if v is not None]
+    for bad, msg in (   # values that would fail only after the run's first files are written
+            (args.batch % n_dev or args.val % n_dev,
+             f"--batch and --val must be multiples of the number of devices, {n_dev} (XLA_FLAGS)"),
+            (any(n not in known for n in args.buckets.split(",")),
+             f"--buckets {args.buckets}: the buckets are {','.join(known)}"),
+            (args.val < 1, "--val must be >= 1"),
+            (args.val_every < 1, "--val-every must be >= 1"),
+            (not 1 <= args.batch <= args.pool, "--batch must be in [1, --pool] (a batch draws its problems without "
+                                               "replacement)"),
+            (args.iters < 0 or args.seed < 0, "--iters and --seed must be >= 0"),
+            (rnd >= 2 and args.sel_N < 3, "--sel-N must be >= 3 (the selection baselines fail on fewer cells)"),
+            (not (math.isfinite(args.lr) and args.lr >= 0.0), "--lr must be finite and >= 0"),
+            (not all(math.isfinite(v) for v in init_values) or (args.init_gain or 0.0) < 0.0,
+             "--init-bias and --init-bias-s2 must be finite, --init-gain finite and >= 0")):
+        if bad:
+            ap.error(msg)
     init_layers = None
     if args.init_from and not args.resume:   # read and checked before anything is written (a resumed run takes its
         # parameters from resume.pkl and does not read the file)
-        d, n = os.path.split(os.path.realpath(args.init_from))
-        if (d == os.path.realpath(args.out) and n in OUTPUTS) or (
-                d == os.path.realpath(os.path.join(args.out, "ckpt")) and re.fullmatch(r"it\d{5,}\.txt", n)):
-            ap.error(f"--init-from {args.init_from} is an output of the run in --out, which this run deletes or "
-                     f"overwrites: copy it elsewhere first")
+        outs = [os.path.join(args.out, n) for n in OUTPUTS]   # the files this run overwrites or deletes
+        ck = os.path.join(args.out, "ckpt")
+        if (args.overwrite or args.save_ckpts) and os.path.isdir(ck):
+            outs += [os.path.join(ck, n) for n in os.listdir(ck) if re.fullmatch(r"it\d{5,}\.txt", n)]
+        if os.path.exists(args.init_from) and any(os.path.exists(o) and os.path.samefile(args.init_from, o)
+                                                  for o in outs):   # (also through a symbolic or hard link)
+            ap.error(f"--init-from {args.init_from} is (or is linked to) an output of the run in --out, which this run "
+                     f"overwrites or deletes: copy it elsewhere first")
         try:   # the checks of ldo_net.hpp
             init_layers = [(np.array(W, dtype=np.float64), np.array(b, dtype=np.float64))
                            for W, b in netio.load(args.init_from)]
@@ -846,15 +861,6 @@ def main():
                              + (f" ({shown})" if shown else ""))
         if resume.get("config") is not None and resume["config"] != json.dumps(old, sort_keys=True):
             raise SystemExit("--resume: resume.pkl belongs to another run than config.json")
-        if resume.get("code") is not None and resume["code"] != code_fp:
-            print("warning: --resume with training code or jax/jaxlib/numpy versions that differ from the run's "
-                  "(resume.pkl code fingerprint): the continuation need not be bit for bit the uninterrupted run",
-                  file=sys.stderr, flush=True)
-            resume["code_changed"] = True
-        if resume.get("config") is None or resume.get("code") is None:   # written before these records (rounds 1-3)
-            print("warning: resume.pkl predates its configuration and code records: whether it belongs to config.json "
-                  "and whether the code changed are not checked (logged as unchecked)", file=sys.stderr, flush=True)
-            resume["unchecked"] = True
         with open(os.path.join(args.out, "log.jsonl")) as f:
             lines = f.read().splitlines(keepends=True)
         if lines and not lines[-1].endswith("\n"):   # a record cut off by the interruption (e.g. a full disk)
@@ -864,6 +870,15 @@ def main():
             # resume.pkl is written
             raise SystemExit(f"--resume: log.jsonl has no validation at the iteration of resume.pkl, "
                              f"{resume['it']}: they belong to different runs")
+        if resume.get("code") is not None and resume["code"] != code_fp:   # (the warnings come after the refusals)
+            print("warning: --resume with training code or jax/jaxlib/numpy versions that differ from the run's "
+                  "(resume.pkl code fingerprint): the continuation need not be bit for bit the uninterrupted run",
+                  file=sys.stderr, flush=True)
+            resume["code_changed"] = True
+        if resume.get("config") is None or resume.get("code") is None:   # written before these records (rounds 1-3)
+            print("warning: resume.pkl predates its configuration and code records: whether it belongs to config.json "
+                  "and whether the code changed are not checked (logged as unchecked)", file=sys.stderr, flush=True)
+            resume["unchecked"] = True
         keep = [line for line, r in zip(lines, recs)
                 if r.get("event") not in ("it", "val", "best") or r["it"] <= resume["it"]]
         tmp = os.path.join(args.out, "log.jsonl.tmp")   # atomic: an interruption here leaves the old log intact
