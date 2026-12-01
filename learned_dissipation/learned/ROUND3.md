@@ -28,7 +28,10 @@ bounds at smooth extrema (section 7) and measures how much of the differences be
   - the penalty on well-resolved waves shrinks by about a third.
 
   The level still sits on the frontier: the network adds dissipation at shocks through `s2` beyond the corner.
-<!-- SUMMARY-SEEDS -->
+- **Noise (section 4.1).** Three seeds of each recipe: the r3 recipe beats r2c's for every seed on the suite (0.911-0.919
+  against 0.925-0.927), smooth flow and CollidingStreams, and loses for every seed on the contacts. Between seeds of one
+  recipe the suite score varies by up to 0.8 %; the selected checkpoint is about 1 % better than its run's typical
+  checkpoint on the selection set.
 - **Warm start from round 1's R2 (r3w, section 3).** R2's dissipation behind strong shocks is lost within 50
   iterations. The one-sided clamp derivative then lets the level cross the frontier unchecked, and the run becomes
   unstable.
@@ -251,7 +254,36 @@ The penalty on well-resolved waves shrinks by about a third (the excess over S2M
 
 ### 4.1 How much of this is noise
 
-<!-- SEEDS -->
+The recipes of r2c (round 2) and r3 were each trained with seeds 0, 1 and 2. The seed sets the training pools, the
+initial weights' random draws and the batch order; the selection set is the same. Each run's selected checkpoint was
+evaluated in C++ as in section 4 (plain host; "other" = the pulses and the blast):
+
+| recipe | seed | selected | disjoint set | suite vs S2MAX | sweeps vs S2MAX | vs LW+s2f0.85 | smooth / contacts / Riemann / other | CollidingStreams | smooth N = 400, cfl 0.4 |
+|---|---|---|---|---|---|---|---|---|---|
+| r2c | 0 | it 300 | 0.9953 | 0.927 | 0.958 | 0.958 | 0.942 / 0.781 / 0.952 / 0.997 | 1.076 | 1.090 |
+| r2c | 1 | it 1100 | 0.9966 | 0.925 | 0.956 | 0.956 | 0.956 / 0.752 / 0.949 / 1.002 | 1.087 | 1.127 |
+| r2c | 2 | it 900 | 0.9940 | 0.927 | 0.960 | 0.958 | 0.949 / 0.771 / 0.951 / 1.001 | 1.075 | 1.100 |
+| r3 | 0 | it 450 | 0.9881 | 0.919 | 0.953 | 0.950 | 0.912 / 0.794 / 0.952 / 0.986 | 1.056 | 0.926 |
+| r3 | 1 | it 100 | 0.9889 | 0.911 | 0.949 | 0.942 | 0.910 / 0.790 / 0.939 / 0.975 | 1.048 | 0.831 |
+| r3 | 2 | it 400 | 0.9875 | 0.914 | 0.952 | 0.945 | 0.908 / 0.786 / 0.946 / 0.983 | 1.036 | 0.941 |
+
+- **Within a run.** From iteration 150 on, the disjoint score of successive checkpoints scatters with a standard
+  deviation of 0.005-0.008 (ranges 0.987-1.010 for r3's seeds, 0.994-1.029 for r2c's). The selected checkpoint is the
+  best of the run's 25 validations: 0.6-1.3 % below the mean of its checkpoints from iteration 150 on, so optimistic
+  by about that much. Where it falls is partly chance: iterations 100-450 for r3, 300-1100 for r2c.
+- **Across seeds.** The suite score of the selected checkpoint varies by 0.8 % between r3's seeds (0.911-0.919) and
+  0.2 % between r2c's (0.925-0.927).
+- **Between the recipes.** r3's recipe is better than r2c's for every seed on:
+  - the disjoint set, the suite (mean 0.915 against 0.926), the sweeps and the control;
+  - smooth flow (0.908-0.912 against 0.942-0.956), smooth N = 400 at cfl 0.4, and CollidingStreams (1.036-1.056
+    against 1.075-1.087).
+
+  r2c's recipe is better for every seed on the contacts (0.752-0.781 against 0.786-0.794). The Riemann problems
+  overlap. A complete separation of three seeds against three is the strongest a permutation test can give with
+  three seeds each (p = 0.05, one-sided), so the gain of round 3 is real but small: about 1 % on the suite.
+- **What this means for single numbers.** A difference of less than about 1 % between two single runs (for example r3
+  against r3a in section 4: 0.919 against 0.922) is within the noise. r3x against r3 on the relaxed host (0.954
+  against 0.936, section 7.5) is about twice that, but r3x is a single seed.
 
 ## 5. What the network does
 
@@ -487,8 +519,11 @@ C++, every method relaxed (`evaluate.py --round 3 --fct-relax 0.25`), against S2
    - The control gains 2.4 %; LW-FCT gains 2 % on the suite but nothing in the sweeps.
    - A network trained on the plain bounds loses on it at smooth extrema and has to be retrained (7.3, 7.5).
    - The ratio test is essential: the relaxation without it fed the dispersive wiggles behind shocks and at contacts.
-<!-- ASSESS-R3X -->
-<!-- ASSESS-SEEDS -->
+4. **r3x.** Training on the relaxed host removes most of the smooth-flow penalty and costs part of the contact and
+   shock-tube gains. With the current features the network does not keep both. r3x is a single seed (section 7.5).
+5. **Noise.** The round-3 recipe is better than round 2's on the suite by about 1 % for every one of three seeds; single
+   runs differ by up to 0.8 % from seed to seed, and the selected checkpoint is optimistic by about 1 % on the
+   selection set (section 4.1).
 
 **Next steps (round 4)**
 - Make the relaxed bounds part of the host (`kappa = 1/4`, `sigma = 1/2`) for training and evaluation.

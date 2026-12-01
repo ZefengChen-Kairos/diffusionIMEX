@@ -230,7 +230,9 @@ section 13; off by default).
 
   The level still sits on the frontier, and a warm start from round 1's R2 loses R2's shock dissipation within 50
   iterations.
-<!-- README-R3-SEEDS -->
+* **Noise:** with three seeds per recipe, the round-3 recipe beats round 2's for every seed on the suite (0.911-0.919
+  against 0.925-0.927 of S2MAX), on smooth flow and on CollidingStreams, and loses for every seed on the contacts.
+  Seed-to-seed differences of single runs are up to 0.8 %.
 * **FCT bounds relaxed at smooth extrema** (`fctrelax=0.25`, `learned/SPEC.md` section 13, off by default). The
   relaxation acts only where the curvature is smooth (MOOD-like ratio test).
   - S2MAX gains 2.9 % on the suite (8 % on smooth flow, 3.6 % on Toro3 and Toro4), with nothing measurable lost
