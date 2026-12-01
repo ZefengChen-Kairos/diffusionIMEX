@@ -254,6 +254,11 @@ class Opts:
                                   # the other doses)
     s2_frontier: Any = None       # s2f=<c>: doses host|lw|lxf|const with s2 = c (1 - x0^2) on the exact set, mu
                                   # raised to mu_min (None: off; the C++ uses NaN for off)
+    clamp_grad: str = "exact"     # training only, forward values identical (no C++ key; SPEC section 12): reverse-mode
+                                  # derivative of the two clamps of the map2 mapping. exact: the clamp's own (0
+                                  # outside); pass: straight-through toward the inside (a gradient that would move the
+                                  # clamped value back inside passes, the other one is 0), so a level that sits below
+                                  # the frontier can still be raised where more dissipation lowers the loss (round 3)
 
     def __post_init__(self):
         self.validate()
@@ -286,6 +291,10 @@ class Opts:
         if self.map2 and self.dose != "net":
             raise ValueError("map2 is the output mapping of the network dose (dose='net'); the constant control on the "
                              "exact joint set is s2_frontier")
+        if self.clamp_grad not in ("exact", "pass"):
+            raise ValueError(f"clamp_grad must be 'exact' or 'pass' (got {self.clamp_grad!r})")
+        if self.clamp_grad == "pass" and not (self.dose == "net" and self.map2):
+            raise ValueError("clamp_grad='pass' applies to the clamps of the map2 mapping (dose='net', map2=True)")
         if self.s2_frontier is not None:
             c = float(self.s2_frontier)
             if not math.isfinite(c):
@@ -622,6 +631,29 @@ def load_net(path):
     return as_params(netio.load(path))
 
 
+@jax.custom_vjp
+def clamp_pass(z, lo, hi):
+    """min(hi, max(lo, z)) (the same operations as the plain clamp, so the same values bit for bit); its reverse-mode
+    derivative passes the incoming cotangent g to z inside [lo, hi] and, outside, only where it moves z back inside
+    (below lo: min(g, 0), so that a gradient-descent step raises z; above hi: max(g, 0)); the active bound receives g.
+    Opts.clamp_grad = 'pass' (training only; reverse mode only: no JVP rule).  lo and hi have the shape of z."""
+    return jnp.minimum(hi, jnp.maximum(lo, z))
+
+
+def _clamp_pass_fwd(z, lo, hi):
+    return jnp.minimum(hi, jnp.maximum(lo, z)), (z, lo, hi)
+
+
+def _clamp_pass_bwd(res, g):
+    z, lo, hi = res
+    below, above = z < lo, z > hi
+    gz = jnp.where(below, jnp.minimum(g, 0.0), jnp.where(above, jnp.maximum(g, 0.0), g))
+    return gz, jnp.where(below, g, 0.0), jnp.where(above, g, 0.0)
+
+
+clamp_pass.defvjp(_clamp_pass_fwd, _clamp_pass_bwd)
+
+
 def mlp(x, layers):
     """SPEC section 3: h_{l+1} = tanh(b_l + h_l W_l) (hidden), z = b_{L-1} + h_{L-1} W_{L-1}."""
     h = x
@@ -786,7 +818,11 @@ def advective_flux(S, lam, eps, steps, params, dv, grid, opts, want=None):
             n = 1.0 - x0 * x0
             sc = 0.75 * n
             s2 = jnp.where(z[:, 1] >= 0.0, sc + n * z[:, 1], sc + (sc - S2_LO) * z[:, 1])
-            s2 = jnp.minimum(S2_CAP * n, jnp.maximum(S2_LO, s2))
+            if opts.clamp_grad == "pass":   # the same clamps (values bit for bit), straight-through toward the inside
+                a = clamp_pass(a, jnp.full_like(a, -1.0), jnp.full_like(a, 1.0))
+                s2 = clamp_pass(s2, jnp.full_like(s2, S2_LO), S2_CAP * n)
+            else:
+                s2 = jnp.minimum(S2_CAP * n, jnp.maximum(S2_LO, s2))
         else:
             a = jnp.tanh(z[:, 0])
             t = jnp.tanh(z[:, 1])
@@ -797,7 +833,9 @@ def advective_flux(S, lam, eps, steps, params, dv, grid, opts, want=None):
         if opts.s2_frontier is not None:   # SPEC section 12: the constant control on the exact set
             n = 1.0 - x0 * x0
             s2 = jnp.minimum(S2_CAP * n, jnp.maximum(S2_LO, float(opts.s2_frontier) * n))
-    a = jnp.minimum(1.0, jnp.maximum(-1.0, a))     # the level used (s_of_level clamps the same way): dump, sum_a
+    if opts.clamp_grad != "pass":                  # (pass: a is clamped already; a second clamp would halve the
+        a = jnp.minimum(1.0, jnp.maximum(-1.0, a))     # gradient at a = -1, where jnp.maximum splits ties)
+    # the level used (s_of_level clamps the same way): dump, sum_a
     in_startup = steps < opts.startup
     a = jnp.where(in_startup, 0.0, a)
     s2 = jnp.where(in_startup, 0.0, s2)

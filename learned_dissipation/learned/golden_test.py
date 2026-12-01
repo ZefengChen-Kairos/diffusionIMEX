@@ -6,7 +6,7 @@
         --only <s,...>   run only the cases whose label contains one of the substrings (the LeBlanc check of part 7:
                          label 'leblanc cfl=0.9 N=400 host pos'; part 8: e.g. 'map2', 's2f=', 'netcorner')
         --skip <part,..> skip parts: cases, upstream, pos (part 7, LeBlanc included), map2 (part 8), fourier, matrix,
-                         grad, bench
+                         grad (part 5 with 5b, the clamp_grad check), bench
         --json <file>    where to write every number (default build/golden/golden_results.json)
         --workers <n>    parallel C++ runs (default 3)
 
@@ -1484,6 +1484,51 @@ def map2_face_stats(D, startup):
                 unsaturated=float(np.mean(np.abs(a) < 1.0)), ratio_min=st["ratio_min"], ratio_max=st["ratio_max"])
 
 
+def clamp_grad_check(N=50, steps=10):
+    """Round 3 (SPEC section 12, Opts.clamp_grad): twin.clamp_pass computes the plain clamp's values and passes, in
+    reverse mode, only a cotangent that moves a clamped value back inside; a map2 run gives the same states with
+    clamp_grad = 'exact' and 'pass' (bit for bit); where no face is clamped the reverse-mode gradients of a rollout loss
+    agree (to 1e-13 relative); where the level sits below the frontier, 'exact' gives a zero derivative for the level
+    channel's output bias and 'pass' does not."""
+    z = jnp.array([-3.0, -1.0, -0.5, 0.0, 1.0, 2.0])
+    lo, hi = -jnp.ones_like(z), jnp.ones_like(z)
+    vals = bool(np.array_equal(np.asarray(T.clamp_pass(z, lo, hi)), np.asarray(jnp.minimum(hi, jnp.maximum(lo, z)))))
+    g_up = np.asarray(jax.grad(lambda v: jnp.sum(T.clamp_pass(v, lo, hi)))(z))
+    g_dn = np.asarray(jax.grad(lambda v: -jnp.sum(T.clamp_pass(v, lo, hi)))(z))
+    unit = (vals and np.array_equal(g_up, [0.0, 1.0, 1.0, 1.0, 1.0, 1.0])
+            and np.array_equal(g_dn, [-1.0, -1.0, -1.0, -1.0, -1.0, 0.0]))
+    st, su = T.init_test("sod", N)
+    oe = T.Opts(dose="net", map2=True, **T.HOST_FIX2)
+    op = T.Opts(dose="net", map2=True, clamp_grad="pass", **T.HOST_FIX2)
+    out = dict(unit=bool(unit))
+    for tag, bias in (("inside", (-0.5, 0.3)), ("below", (-1.6, 0.3))):
+        params = T.as_params(netio.init_lw(seed=0, out_bias=bias))
+        Se, ne, _ = T.run(st, su, oe, params=params)
+        Sp, n_p, _ = T.run(st, su, op, params=params)
+        same = bool(ne == n_p and all(np.array_equal(np.asarray(a), np.asarray(b)) for a, b in zip(Se, Sp)))
+
+        def loss(prm, opts):
+            S = st
+            for k in range(steps):
+                S = T.step(S, jnp.float64(0.25 / N), su.consts, su.grid, opts, prm, steps=k + 5)
+            return jnp.mean((S.rho - st.rho) ** 2)
+        ge, gp = jax.grad(loss)(params, oe), jax.grad(loss)(params, op)
+        fe = np.concatenate([np.ravel(np.asarray(v)) for W, b in ge for v in (W, b)])
+        fp = np.concatenate([np.ravel(np.asarray(v)) for W, b in gp for v in (W, b)])
+        out[tag] = dict(same_states=same, rel_grad_diff=float(np.max(np.abs(fe - fp)) / max(np.max(np.abs(fe)), 1e-300)),
+                        dbias_level_exact=float(ge[-1][1][0]), dbias_level_pass=float(gp[-1][1][0]))
+    out["passed"] = bool(out["unit"] and out["inside"]["same_states"] and out["below"]["same_states"]
+                         and out["inside"]["rel_grad_diff"] <= 1e-13 and out["below"]["dbias_level_exact"] == 0.0
+                         and out["below"]["dbias_level_pass"] != 0.0)
+    print(f"\n== 5b. clamp_grad (round 3, SPEC section 12): clamp_pass values and pass-through direction "
+          f"{'ok' if out['unit'] else 'WRONG'}; sod N={N} map2, states exact vs pass bit for bit: inside "
+          f"{out['inside']['same_states']}, level below the frontier {out['below']['same_states']}; reverse-mode "
+          f"gradients of a {steps}-step loss, all faces inside: max rel. difference {out['inside']['rel_grad_diff']:.1e} "
+          f"(<= 1e-13); level below the frontier: d loss / d(level bias) exact {out['below']['dbias_level_exact']:.2e}, "
+          f"pass {out['below']['dbias_level_pass']:+.2e}: {'PASS' if out['passed'] else 'FAIL'}")
+    return out
+
+
 def gradient_check(n_dir=5, N=50, hs=(1e-3, 1e-4, 1e-5, 1e-6)):
     out, probs = [], []
     for label, test, over, host, n_steps, loss_vars, extra_opts, net in GRAD_PROBLEMS:
@@ -1879,6 +1924,8 @@ def main():
     if "grad" not in skip:
         res["gradient"] = gradient_check()
         ok &= res["gradient"]["passed"]
+        res["clamp_grad"] = clamp_grad_check()
+        ok &= res["clamp_grad"]["passed"]
     if "bench" not in skip:
         print("\n== 6. benchmark: training rollout, dose net (8-32-32-2), host fix, FCT on, 200 steps ==")
         res["benchmark"] = benchmark()

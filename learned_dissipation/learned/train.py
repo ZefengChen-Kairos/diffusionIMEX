@@ -2,7 +2,7 @@
 
     XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned/train.py --out <dir> [--iters 2000] [--round 2]
 
---round 2 (the default; learned/ROUND2.md): the round-2 host (ce=1 picard=3, pressure positivity with the floor
+--round 2 (learned/ROUND2.md): the round-2 host (ce=1 picard=3, pressure positivity with the floor
 relaxation, SPEC section 11) and the output mapping on the exact joint set (map2, SPEC section 12); the loss is
 normalised by S2MAX (the corner; the initial network outputs it at every face: output biases (-1, 0), zero output
 weights, so each step is S2MAX's to round-off);
@@ -14,7 +14,13 @@ per-problem gradient norms), and the checkpoint chosen on a selection set of pro
 is the set of run r2b, which is not held out (SELECTION_SUITE). --sel-alt also scores every checkpoint on the other
 set, --save-ckpts keeps the weights of every validation.
 
---round 1 reproduces round 1 (learned/ROUND1.md), as described below.
+--round 3 (the default; learned/ROUND3.md): round 2 with two changes. The derivative of the map2 clamps passes a
+gradient that moves a clamped value back inside (twin Opts.clamp_grad = 'pass'; forward values unchanged): with the
+plain clamp the level channel died below the frontier, so the network could not learn to add dissipation where it
+helps. And a quarter of the periodic problems are 1-3 low Fourier modes (PERIODIC_MIX3), well resolved, where the
+corner is best. --clamp-grad and --periodic select either change alone (ablations).
+
+--round 2 reproduces round 2 (learned/ROUND2.md); --round 1 reproduces round 1 (learned/ROUND1.md), as described below.
 
 Every problem runs the host fix (ce=1 picard=3, Mach guard on) with the network dose for a fixed number of steps S
 (no masked steps); its reference is the exact solution at the time t reached (dt is under stop_gradient, so t is a
@@ -97,6 +103,7 @@ BASELINES = {"lw": OPTS_LW, "s2max": OPTS_S2MAX}
 BUCKETS2 = (Bucket("per100", "periodic", 100, 80, 40), Bucket("per200", "periodic", 200, 120, 40),
             Bucket("rp100", "riemann", 100, 60, 30), Bucket("rp200", "riemann", 200, 120, 40))
 OPTS_NET2 = T.Opts(dose="net", map2=True, **T.HOST_FIX2)
+OPTS_NET3 = T.Opts(dose="net", map2=True, clamp_grad="pass", **T.HOST_FIX2)   # round 3: the level channel stays live
 OPTS_LW2 = T.Opts(dose="lw", **T.HOST_FIX2)
 OPTS_S2MAX2 = T.Opts(dose="lw", s2_const=0.75, **T.HOST_FIX2)
 OPTS_FRONT2 = T.Opts(dose="lw", s2_frontier=0.85, **T.HOST_FIX2)   # the best constant on the exact set
@@ -110,19 +117,30 @@ def _cells(N):
     return (np.arange(N) + 0.5) / N
 
 
-def gen_periodic(rng, N):
-    """Entropy wave on [0, 1): returns (rho0, u0, p0 arrays, cfl, packed problem)."""
+PERIODIC_MIX1 = (("fourier", "box", "pulse", "fourier+box", "fourier+pulse"), (0.35, 0.2, 0.15, 0.15, 0.15))
+# round 3: a quarter of the periodic problems are a few low modes only (k <= 3, steep spectrum), well resolved (33 to
+# 200 cells per wavelength at N = 100, 200), where the corner, not a larger dispersion coefficient, is best
+PERIODIC_MIX3 = (("fourier", "mode", "box", "pulse", "fourier+box", "fourier+pulse"), (0.25, 0.25, 0.15, 0.1, 0.15, 0.1))
+
+
+def gen_periodic(rng, N, mix=PERIODIC_MIX1):
+    """Entropy wave on [0, 1): returns (rho0, u0, p0 arrays, cfl, packed problem).  mix: (kinds, probabilities);
+    'mode' (round 3) is 1-3 Fourier modes with the decay exponent in [1.5, 3]."""
     pp = np.zeros(X.NPP)
     rmax = 10 ** rng.uniform(-0.5, 0.5)
     rmin = rmax * 10 ** rng.uniform(-1.0, -0.005)
     u0 = rng.choice([-1.0, 1.0]) * rng.uniform(0.3, 2.0)
     p0 = 10 ** rng.uniform(np.log10(0.05), 5.0)
     pp[:4] = rmin, rmax, u0, p0
-    kind = rng.choice(["fourier", "box", "pulse", "fourier+box", "fourier+pulse"], p=[0.35, 0.2, 0.15, 0.15, 0.15])
+    kind = rng.choice(list(mix[0]), p=list(mix[1]))
     o = 6
-    if "fourier" in kind:
-        kmax = int(rng.integers(1, X.KMAX + 1))
-        alpha = rng.uniform(0.5, 2.0)
+    if "fourier" in kind or kind == "mode":
+        if kind == "mode":
+            kmax = int(rng.integers(1, 4))
+            alpha = rng.uniform(1.5, 3.0)
+        else:
+            kmax = int(rng.integers(1, X.KMAX + 1))
+            alpha = rng.uniform(0.5, 2.0)
         for k in range(1, kmax + 1):
             pp[o + k - 1] = rng.normal() * k ** -alpha
             pp[o + X.KMAX + k - 1] = rng.normal() * k ** -alpha
@@ -198,10 +216,10 @@ def gen_riemann(rng, N, S):
     return rho, u, p, cfl, np.concatenate([X.pack_rp(L, R, ps, us, x0), [s_min, s_max], D])
 
 
-def gen_periodic2(rng, N):
+def gen_periodic2(rng, N, mix=PERIODIC_MIX1):
     """Round 2: the entropy waves of round 1 with the box edges on faces (no sub-cell offset between the discrete
-    initial data and the exact profile)."""
-    out = gen_periodic(rng, N)
+    initial data and the exact profile).  Round 3 (gen_periodic3): the same with PERIODIC_MIX3."""
+    out = gen_periodic(rng, N, mix)
     if out is None:
         return None
     rho, u, p, cfl, prob = out
@@ -285,13 +303,20 @@ def gen_riemann2(rng, N, S):
     return rho, u, p, cfl, np.concatenate([X.pack_rp(L, R, ps, us, x0), [s_min, s_max], D])
 
 
-GENERATORS = {1: (gen_periodic, gen_riemann), 2: (gen_periodic2, gen_riemann2)}
+def gen_periodic3(rng, N):
+    return gen_periodic2(rng, N, PERIODIC_MIX3)
 
 
-def make_pool(bucket, n, seed, rnd=1):
+GENERATORS = {1: (gen_periodic, gen_riemann), 2: (gen_periodic2, gen_riemann2), 3: (gen_periodic3, gen_riemann2)}
+
+
+def make_pool(bucket, n, seed, rnd=1, periodic=None):
+    """periodic: the periodic generator's round (2 or 3) when it differs from rnd (ablations)."""
     rng = np.random.default_rng(seed)
     rows, probs, cfls = [], [], []
     gp, gr = GENERATORS[rnd]
+    if periodic is not None:
+        gp = GENERATORS[periodic][0]
     while len(rows) < n:
         out = gp(rng, bucket.N) if bucket.kind == "periodic" else gr(rng, bucket.N, bucket.S)
         if out is None:
@@ -574,8 +599,14 @@ def main():
     ap.add_argument("--val-every", type=int, default=50)
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--seed", type=int, default=0)
-    ap.add_argument("--round", type=int, choices=(1, 2), default=2,
-                    help="2: round-2 host, map2, round-2 data and loss, selection set; 1: reproduces round 1")
+    ap.add_argument("--round", type=int, choices=(1, 2, 3), default=3,
+                    help="3: round 2 with clamp_grad=pass and the periodic mix with single low modes; 2: round-2 host, "
+                         "map2, round-2 data and loss, selection set; 1: reproduces round 1")
+    ap.add_argument("--clamp-grad", choices=("exact", "pass"), default=None,
+                    help="rounds 2-3: gradient of the map2 clamps (twin Opts.clamp_grad; default pass in round 3, exact "
+                         "in round 2)")
+    ap.add_argument("--periodic", type=int, choices=(2, 3), default=None,
+                    help="rounds 2-3: the periodic data of round 2 or 3 (default: the round's own)")
     ap.add_argument("--init-bias", type=float, default=None,
                     help="output bias of the level channel (default: -4 in round 1 (a = tanh), -1 in round 2 (a = z0))")
     ap.add_argument("--init-bias-s2", type=float, default=0.0, help="output bias of the s2 channel")
@@ -595,6 +626,10 @@ def main():
     ap.add_argument("--save-ckpts", action="store_true", help="save the weights at every validation (ckpt/itNNNNN.txt)")
     args = ap.parse_args()
     rnd = args.round
+    if rnd == 1 and (args.clamp_grad is not None or args.periodic is not None):
+        ap.error("--clamp-grad and --periodic apply to rounds 2 and 3")
+    if args.clamp_grad is None:
+        args.clamp_grad = "pass" if rnd == 3 else "exact"
     if args.init_bias is None:
         args.init_bias = -4.0 if rnd == 1 else -1.0
     if args.init_gain is None:
@@ -603,10 +638,10 @@ def main():
         args.baseline = "lw" if rnd == 1 else "s2max"
     if rnd == 1 and args.baseline not in BASELINES:
         ap.error("--baseline front085 needs --round 2")
-    opts_net = OPTS_NET if rnd == 1 else OPTS_NET2
+    opts_net = OPTS_NET if rnd == 1 else T.Opts(dose="net", map2=True, clamp_grad=args.clamp_grad, **T.HOST_FIX2)
     opts_lw = OPTS_LW if rnd == 1 else OPTS_LW2
     base_opts = (BASELINES if rnd == 1 else BASELINES2)[args.baseline]
-    rho_w = (rnd == 2)
+    rho_w = (rnd >= 2)
     os.makedirs(args.out, exist_ok=True)
     n_dev = len(jax.devices())
     buckets = [b for b in (BUCKETS if rnd == 1 else BUCKETS2) if b.name in args.buckets.split(",")]
@@ -626,9 +661,11 @@ def main():
     t0 = time.time()
     pools, vals, steps, fwds = {}, {}, {}, {}
     for i, b in enumerate(buckets):
-        pools[b.name], dropped = lw_baseline(b, make_pool(b, args.pool, 1000 * args.seed + 10 * i + 1, rnd), n_dev,
+        pools[b.name], dropped = lw_baseline(b, make_pool(b, args.pool, 1000 * args.seed + 10 * i + 1, rnd,
+                                                          args.periodic), n_dev,
                                              opts=opts_lw, rho_weighted=rho_w)
-        vals[b.name], dropped_v = lw_baseline(b, make_pool(b, args.val, 1000 * args.seed + 10 * i + 2, rnd), n_dev,
+        vals[b.name], dropped_v = lw_baseline(b, make_pool(b, args.val, 1000 * args.seed + 10 * i + 2, rnd,
+                                                           args.periodic), n_dev,
                                               opts=opts_lw, rho_weighted=rho_w)
         for P_, nm in ((pools, "pool"), (vals, "val")):   # the training baseline (--baseline)
             P_[b.name], d_ = lw_baseline(b, P_[b.name], n_dev, opts=base_opts, key="es_base", rho_weighted=rho_w)
@@ -650,7 +687,7 @@ def main():
     rng = np.random.default_rng(12345 + args.seed)
 
     sel, alt = None, None
-    if rnd == 2:   # selection set: L1(rho) at the final time relative to S2MAX, geometric mean
+    if rnd >= 2:   # selection set: L1(rho) at the final time relative to S2MAX, geometric mean
         sets = [("sel", args.sel_set)]
         if args.sel_alt:
             sets.append(("alt", [k for k in sorted(SELECTION_SETS) if k != args.sel_set][0]))

@@ -1,13 +1,14 @@
 """Evaluate trained weights with the C++ operator (host1d/main_ldo1d, dose=net) on the 1D suite.
 
-    python learned/evaluate.py <weights.txt> --round 1|2 [--label NET] [--out results.json] [--md table.md]
+    python learned/evaluate.py <weights.txt> --round 1|2|3 [--label NET] [--out results.json] [--md table.md]
                                [--extra-N 100,200,800] [--extra-cfl 0.2,0.8]
     python learned/evaluate.py --from-json results.json [--label NET] [--out ...] [--md ...]
 
 --round 1: the round-1 host (run_suite.FIX) and mapping; --round 2: the round-2 host (run_suite.FIX2: pressure
 positivity with the floor relaxation, learned/SPEC.md section 11) for every method of the operator, the network with
 the round-2 mapping (map2=1, section 12), and the further control LW+s2f0.85 (the best constant on the exact joint
-set).  The round must match the weights: the two mappings read the network outputs differently.
+set); --round 3 is --round 2 (round 3 changed only the training).  The round must match the weights: the two
+mappings read the network outputs differently.
 
 Runs every case of experiments/run_suite.py (the same references: exact Riemann solutions, the exact smooth and
 contact solutions, the MUSCL references of the colliding pulses and the blast) with the host fix and the Mach guard
@@ -53,7 +54,7 @@ def base_methods(rnd):
          "EV-FCT": ("ldo", ["dose=ev", "cev=1"] + fix),
          # non-learned control for the dispersion channel: LW-FCT with s2 = s2_hi = 0.75 (1 - nu^2) at every face
          S2MAX: ("ldo", ["dose=lw", "s2=0.75"] + fix)}
-    if rnd == 2:
+    if rnd >= 2:
         b[FRONT] = ("ldo", ["dose=lw", "s2f=0.85"] + fix)
     return b
 
@@ -292,8 +293,9 @@ def main():
     ap.add_argument("--label", default=None, help="name of the network column (default NET)")
     ap.add_argument("--out", default=None)
     ap.add_argument("--md", default=None)
-    ap.add_argument("--round", type=int, choices=(1, 2), default=None,
-                    help="host and mapping of the weights (required unless --from-json): 1 = round 1, 2 = round 2")
+    ap.add_argument("--round", type=int, choices=(1, 2, 3), default=None,
+                    help="host and mapping of the weights (required unless --from-json): 1 = round 1, 2 = round 2, "
+                         "3 = round 3 (the operator of round 2: round 3 changed only the training)")
     ap.add_argument("--extra-N", default="100,200,800")
     ap.add_argument("--extra-cfl", default="", help="the Riemann problems again at N = 400 with these cfl numbers")
     ap.add_argument("--from-json", default=None, help="recompute summary and table from stored results")
@@ -301,7 +303,7 @@ def main():
     if (args.weights is None) == (args.from_json is None):
         ap.error("give either the weights or --from-json")
     if args.from_json is None and args.round is None:
-        ap.error("--round 1|2 is required: the two rounds map the network outputs differently")
+        ap.error("--round 1|2|3 is required: rounds 1 and 2-3 map the network outputs differently")
     if args.from_json is None and args.label is None:
         args.label = "NET"
     if args.label is not None and (args.label in RESERVED or args.label.startswith("_")):

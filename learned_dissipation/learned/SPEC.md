@@ -767,6 +767,24 @@ radius `<= 1 + 1e-9` inside the domain.
 
 `mu_min_1d`, `mu_max_1d` and `s2_max_1d` (with the fold) remain for general use.
 
+**Gradient of the clamps (`Opts.clamp_grad`, round 3; training only, no C++ key).**
+- **Values.** Both settings compute the same clamps with the same operations, so every value is bit for bit the same
+  as the C++.
+- **`exact` (default).** The clamp's own derivative: zero for a clamped value.
+- **The problem with `exact`.** The level starts on the frontier (`z0 = -1`). Faces that would like less dissipation
+  push it below -1, where its derivative vanishes, and through the shared weights they pull the other faces down too.
+  So after a few iterations of round 2 the level channel was dead on 92-100 % of the faces (raw `z0` well below -1),
+  and faces where more dissipation would help could no longer raise it.
+- **`pass`** (`twin.clamp_pass`, a `jax.custom_vjp`). The reverse-mode derivative passes the cotangent `g` to the
+  clamped value only when a gradient-descent step would move it back inside:
+  - below the lower bound, `min(g, 0)`;
+  - above the upper bound, `max(g, 0)`;
+  - the active bound receives `g` (the cap `1.45 (1 - x0^2)` depends on `x0`).
+
+  It is applied to the level clamp `[-1, 1]` and to the s2 clamp `[-3, 1.45 (1 - x0^2)]`.
+- **Scope.** `pass` has no forward-mode rule, so the golden gradient checks (JVP) use `exact`. It needs `dose='net'`
+  with `map2=True`.
+
 ### Tests
 
 - **Golden test (part 8).** `map2=1` with a random network (`init_random(seed=1)`), and `init_lw` biases `(-1, 0)` with
