@@ -14,11 +14,16 @@ per-problem gradient norms), and the checkpoint chosen on a selection set of pro
 is the set of run r2b, which is not held out (SELECTION_SUITE). --sel-alt also scores every checkpoint on the other
 set, --save-ckpts keeps the weights of every validation.
 
---round 3 (the default; learned/ROUND3.md): round 2 with two changes. The derivative of the map2 clamps passes a
-gradient that moves a clamped value back inside (twin Opts.clamp_grad = 'pass'; forward values unchanged): with the
-plain clamp the level channel died below the frontier, so the network could not learn to add dissipation where it
-helps. And a quarter of the periodic problems are 1-3 low Fourier modes (PERIODIC_MIX3), well resolved, where the
-corner is best. --clamp-grad and --periodic select either change alone (ablations).
+--round 3 (the default; learned/ROUND3.md): round 2 with three changes.
+  * The derivative of the map2 clamps passes a gradient that moves a clamped value back inside (twin
+    Opts.clamp_grad = 'pass'; forward values unchanged). With the plain clamp the level channel died below the
+    frontier, so the network could not learn to add dissipation where it helps.
+  * A quarter of the periodic problems are 1-3 low Fourier modes (PERIODIC_MIX3), well resolved, where the corner is
+    best.
+  * A tenth of the Riemann problems are stagnation problems (RIEMANN_MIX3): equal and opposite streams whose collision
+    point stays at rest, where the loss rewards dissipation behind the shocks.
+--clamp-grad, --periodic and --riemann select the changes one by one (ablations). --resume continues an interrupted
+run from its last validation, bit for bit as without the interruption.
 
 --round 2 reproduces round 2 (learned/ROUND2.md); --round 1 reproduces round 1 (learned/ROUND1.md), as described below.
 
@@ -53,6 +58,7 @@ import argparse
 import dataclasses
 import json
 import os
+import pickle
 import sys
 import time
 
@@ -243,22 +249,38 @@ def gen_periodic2(rng, N, mix=PERIODIC_MIX1):
     return rho, u, p, cfl, prob
 
 
-def gen_riemann2(rng, N, S):
+RIEMANN_MIX2 = (("tube", "general", "collide", "expand", "contact"), (0.3, 0.2, 0.2, 0.15, 0.15))
+# round 3: a tenth of the Riemann problems are stagnation problems: equal and opposite streams (half of them with equal
+# states, half with densities within a factor 1.26), whose collision point, and its start-up error, stays (nearly) at
+# rest. The
+# random collisions of round 2 are asymmetric (moving contact), and round 2's loss gives no reward there for
+# dissipation behind the shocks; on stagnation problems it does (learned/ROUND3.md)
+RIEMANN_MIX3 = (("tube", "general", "collide", "expand", "contact", "stagnation"),
+                (0.27, 0.18, 0.18, 0.135, 0.135, 0.1))
+
+
+def gen_riemann2(rng, N, S, mix=RIEMANN_MIX2):
     """Round 2: stronger Riemann problems on [0, 1] (transmissive), the jump on a face.  Families: shock tubes with
     pressure ratios up to 1e6, general states, collisions (each side up to 10 times the mean sound speed), expansions
     drawn up to 98 % of the vacuum limit, contacts (density jumps up to 1e4); draws with a star pressure below 1e-6 of
     the initial pressure or a star density below 1e-4 of the initial density are rejected, so the pools of run r2b
     reach 87 % of the vacuum limit (learned/ROUND2.md). Their initial density ratios reach 5.9e3 (the contacts; 825
     otherwise), and with the star states the solutions span density ratios up to ~2e6; cfl down to 0.1."""
-    fam = rng.choice(["tube", "general", "collide", "expand", "contact"], p=[0.3, 0.2, 0.2, 0.15, 0.15])
+    fam = rng.choice(list(mix[0]), p=list(mix[1]))
     rL, rR = 10 ** rng.uniform(-1.5, 1.5, size=2)
     pL, pR = 10 ** rng.uniform(-2, 2, size=2)
     if fam == "tube":
         hi = 10 ** rng.uniform(-1, 5)
         pL, pR = (hi, hi * 10 ** -rng.uniform(0, 6)) if rng.uniform() < 0.5 else (hi * 10 ** -rng.uniform(0, 6), hi)
+    if fam == "stagnation":
+        pR = pL
+        rR = rL if rng.uniform() < 0.5 else rL * 10 ** rng.uniform(-0.1, 0.1)
     am = 0.5 * (np.sqrt(G * pL / rL) + np.sqrt(G * pR / rR))
     uL = uR = 0.0
-    if fam == "general":
+    if fam == "stagnation":
+        uL = am * 10 ** rng.uniform(-0.5, 1.0)
+        uR = -uL
+    elif fam == "general":
         uL, uR = am * rng.uniform(-2.0, 2.0, size=2)
     elif fam == "collide":
         uL, uR = am * 10 ** rng.uniform(-0.7, 1.0), -am * 10 ** rng.uniform(-0.7, 1.0)
@@ -307,16 +329,22 @@ def gen_periodic3(rng, N):
     return gen_periodic2(rng, N, PERIODIC_MIX3)
 
 
-GENERATORS = {1: (gen_periodic, gen_riemann), 2: (gen_periodic2, gen_riemann2), 3: (gen_periodic3, gen_riemann2)}
+def gen_riemann3(rng, N, S):
+    return gen_riemann2(rng, N, S, RIEMANN_MIX3)
 
 
-def make_pool(bucket, n, seed, rnd=1, periodic=None):
-    """periodic: the periodic generator's round (2 or 3) when it differs from rnd (ablations)."""
+GENERATORS = {1: (gen_periodic, gen_riemann), 2: (gen_periodic2, gen_riemann2), 3: (gen_periodic3, gen_riemann3)}
+
+
+def make_pool(bucket, n, seed, rnd=1, periodic=None, riemann=None):
+    """periodic, riemann: the round (2 or 3) of the periodic / Riemann generator when it differs from rnd (ablations)."""
     rng = np.random.default_rng(seed)
     rows, probs, cfls = [], [], []
     gp, gr = GENERATORS[rnd]
     if periodic is not None:
         gp = GENERATORS[periodic][0]
+    if riemann is not None:
+        gr = GENERATORS[riemann][1]
     while len(rows) < n:
         out = gp(rng, bucket.N) if bucket.kind == "periodic" else gr(rng, bucket.N, bucket.S)
         if out is None:
@@ -607,6 +635,12 @@ def main():
                          "in round 2)")
     ap.add_argument("--periodic", type=int, choices=(2, 3), default=None,
                     help="rounds 2-3: the periodic data of round 2 or 3 (default: the round's own)")
+    ap.add_argument("--riemann", type=int, choices=(2, 3), default=None,
+                    help="rounds 2-3: the Riemann data of round 2 or 3 (round 3 adds stagnation problems)")
+    ap.add_argument("--resume", action="store_true",
+                    help="continue the run in --out from its last validation (resume.pkl), bit for bit as without the "
+                         "interruption (the environment variable TRAIN_STOP_AFTER=<it> stops a run after that "
+                         "validation, to test this)")
     ap.add_argument("--init-bias", type=float, default=None,
                     help="output bias of the level channel (default: -4 in round 1 (a = tanh), -1 in round 2 (a = z0))")
     ap.add_argument("--init-bias-s2", type=float, default=0.0, help="output bias of the s2 channel")
@@ -626,8 +660,8 @@ def main():
     ap.add_argument("--save-ckpts", action="store_true", help="save the weights at every validation (ckpt/itNNNNN.txt)")
     args = ap.parse_args()
     rnd = args.round
-    if rnd == 1 and (args.clamp_grad is not None or args.periodic is not None):
-        ap.error("--clamp-grad and --periodic apply to rounds 2 and 3")
+    if rnd == 1 and (args.clamp_grad is not None or args.periodic is not None or args.riemann is not None):
+        ap.error("--clamp-grad, --periodic and --riemann apply to rounds 2 and 3")
     if args.clamp_grad is None:
         args.clamp_grad = "pass" if rnd == 3 else "exact"
     if args.init_bias is None:
@@ -648,8 +682,27 @@ def main():
     assert args.batch % n_dev == 0 and args.val % n_dev == 0
     cfg = dict(vars(args), n_dev=n_dev, buckets=[dataclasses.asdict(b) for b in buckets],
                opts_net=dataclasses.asdict(opts_net), opts_base=dataclasses.asdict(base_opts), sizes=netio.SIZES)
-    with open(os.path.join(args.out, "config.json"), "w") as f:
-        json.dump(cfg, f, indent=1)
+    rs_path = os.path.join(args.out, "resume.pkl")
+    resume = None
+    if args.resume:   # the saved state of the last validation; the configuration must be the run's own
+        with open(rs_path, "rb") as f:
+            resume = pickle.load(f)
+        with open(os.path.join(args.out, "config.json")) as f:
+            old = json.load(f)
+        diff = sorted(k for k in set(cfg) | set(old) if k != "resume" and json.dumps(cfg.get(k)) != json.dumps(old.get(k)))
+        if diff:
+            raise SystemExit(f"--resume: the configuration differs from the run's in {diff}")
+        keep = []
+        with open(os.path.join(args.out, "log.jsonl")) as f:
+            for line in f:
+                r = json.loads(line)
+                if r.get("event") not in ("it", "val", "best") or r["it"] <= resume["it"]:
+                    keep.append(line)
+        with open(os.path.join(args.out, "log.jsonl"), "w") as f:
+            f.writelines(keep)
+    else:
+        with open(os.path.join(args.out, "config.json"), "w") as f:
+            json.dump(cfg, f, indent=1)
     log = open(os.path.join(args.out, "log.jsonl"), "a")
 
     def emit(rec):
@@ -658,14 +711,22 @@ def main():
         print(json.dumps(rec), flush=True)
 
     # pools and LW-FCT baselines
-    t0 = time.time()
+    t0 = time.time() - (resume["elapsed"] if resume else 0.0)
     pools, vals, steps, fwds = {}, {}, {}, {}
-    for i, b in enumerate(buckets):
+    if resume:
+        z = np.load(os.path.join(args.out, "pools.npz"))
+        for b in buckets:
+            pools[b.name] = {k[len(b.name) + 1:]: z[k] for k in z.files if k.startswith(b.name + "_")}
+            vals[b.name] = {k[len(b.name) + 5:]: z[k] for k in z.files if k.startswith("val_" + b.name + "_")}
+            steps[b.name] = make_train_step(b, n_dev) if rnd == 1 else make_train_step2(b, n_dev, opts_net)
+            fwds[b.name] = make_forward(b, opts_net, n_dev, rho_w)
+        emit(dict(event="resume", it=resume["it"], time=round(time.time() - t0, 1)))
+    for i, b in enumerate(buckets if not resume else ()):
         pools[b.name], dropped = lw_baseline(b, make_pool(b, args.pool, 1000 * args.seed + 10 * i + 1, rnd,
-                                                          args.periodic), n_dev,
+                                                          args.periodic, args.riemann), n_dev,
                                              opts=opts_lw, rho_weighted=rho_w)
         vals[b.name], dropped_v = lw_baseline(b, make_pool(b, args.val, 1000 * args.seed + 10 * i + 2, rnd,
-                                                           args.periodic), n_dev,
+                                                           args.periodic, args.riemann), n_dev,
                                               opts=opts_lw, rho_weighted=rho_w)
         for P_, nm in ((pools, "pool"), (vals, "val")):   # the training baseline (--baseline)
             P_[b.name], d_ = lw_baseline(b, P_[b.name], n_dev, opts=base_opts, key="es_base", rho_weighted=rho_w)
@@ -677,14 +738,19 @@ def main():
         fwds[b.name] = make_forward(b, opts_net, n_dev, rho_w)
         emit(dict(event="pool", bucket=b.name, n=len(pools[b.name]["cfl"]), dropped=dropped, n_val=len(vals[b.name]["cfl"]),
                   dropped_val=dropped_v, time=round(time.time() - t0, 1)))
-    np.savez_compressed(os.path.join(args.out, "pools.npz"),
-                        **{f"{b}_{k}": v for b, p in pools.items() for k, v in p.items()},
-                        **{f"val_{b}_{k}": v for b, p in vals.items() for k, v in p.items()})
+    if not resume:
+        np.savez_compressed(os.path.join(args.out, "pools.npz"),
+                            **{f"{b}_{k}": v for b, p in pools.items() for k, v in p.items()},
+                            **{f"val_{b}_{k}": v for b, p in vals.items() for k, v in p.items()})
 
     params = T.as_params(netio.init_lw(seed=args.seed, out_bias=(args.init_bias, args.init_bias_s2),
                                        out_gain=args.init_gain))
     st = adam_init(params)
     rng = np.random.default_rng(12345 + args.seed)
+    if resume:
+        params = T.as_params(resume["params"])
+        st = dict(m=T.as_params(resume["adam_m"]), v=T.as_params(resume["adam_v"]), t=resume["adam_t"])
+        rng.bit_generator.state = resume["rng"]
 
     sel, alt = None, None
     if rnd >= 2:   # selection set: L1(rho) at the final time relative to S2MAX, geometric mean
@@ -693,6 +759,12 @@ def main():
             sets.append(("alt", [k for k in sorted(SELECTION_SETS) if k != args.sel_set][0]))
         for role, which in sets:
             probs = selection_problems(args.sel_N, which)
+            if resume:   # the baselines the run scored with (recomputing them gives the same values)
+                if role == "sel":
+                    sel, sel_base = probs, np.asarray(resume["sel_base"])
+                else:
+                    alt, alt_base = probs, np.asarray(resume["alt_base"])
+                continue
             base = selection_errors(probs, OPTS_S2MAX2)
             front = selection_errors(probs, OPTS_FRONT2)
             lwe = selection_errors(probs, OPTS_LW2)
@@ -742,11 +814,28 @@ def main():
             os.makedirs(os.path.join(args.out, "ckpt"), exist_ok=True)
             netio.save(os.path.join(args.out, "ckpt", f"it{it:05d}.txt"), to_numpy(params))
 
-    best = validate(0)
-    netio.save(os.path.join(args.out, "best.txt"), to_numpy(params))
-    save_ckpt(0)
-    norms, pnorms = [], {}
-    for it in range(1, args.iters + 1):
+    def save_state(it):
+        """resume.pkl: everything the loop carries from one iteration to the next (atomic replace)."""
+        tmp = rs_path + ".tmp"
+        with open(tmp, "wb") as f:
+            pickle.dump(dict(it=it, params=to_numpy(params), adam_m=to_numpy(st["m"]), adam_v=to_numpy(st["v"]),
+                             adam_t=st["t"], rng=rng.bit_generator.state, norms=list(norms),
+                             pnorms={k: list(v) for k, v in pnorms.items()}, best=best,
+                             sel_base=None if sel is None else np.asarray(sel_base).tolist(),
+                             alt_base=None if alt is None else np.asarray(alt_base).tolist(),
+                             elapsed=time.time() - t0), f)
+        os.replace(tmp, rs_path)
+
+    if resume:
+        it0, best, norms = resume["it"], resume["best"], list(resume["norms"])
+        pnorms = {k: list(v) for k, v in resume["pnorms"].items()}
+    else:
+        it0, norms, pnorms = 0, [], {}
+        best = validate(0)
+        netio.save(os.path.join(args.out, "best.txt"), to_numpy(params))
+        save_ckpt(0)
+        save_state(0)
+    for it in range(it0 + 1, args.iters + 1):
         lr = lr_at(it - 1, args.iters, args.lr)
         g_tot, rec = None, dict(event="it", it=it, lr=float(lr))
         losses = []
@@ -795,6 +884,10 @@ def main():
                 netio.save(os.path.join(args.out, "best.txt"), to_numpy(params))
                 # the score is the validation loss in round 1 and the selection score in round 2
                 emit(dict(event="best", it=it, **({"sel": v} if sel is not None else {"val": v})))
+            save_state(it)
+            if it >= int(os.environ.get("TRAIN_STOP_AFTER", "0") or 0) > 0:   # test hook: an interruption here
+                emit(dict(event="stopped", it=it))
+                return
     emit(dict(event="done", **({"best_sel": best} if sel is not None else {"best": best}), time=round(time.time() - t0, 1)))
 
 
