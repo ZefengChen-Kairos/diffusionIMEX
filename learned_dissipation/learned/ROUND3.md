@@ -130,9 +130,9 @@ Such stagnation problems were missing from the training data.
 - **Defaults.** `train.py --round 3` sets all three. `--clamp-grad`, `--periodic` and `--riemann` select them one by
   one. The round-2 pools regenerate bit for bit.
 - **`--init-from`** starts from given weights (an 8-32-32-2 network, read as the C++ reader reads it, before
-  anything is written; not a file the run overwrites or deletes, nor one linked to such a file); `--init-s2-corner`
-  zeroes the s2 channel (s2 = s2_c under map2). The warm start from R2 (section 3) is this. `--init-bias`,
-  `--init-bias-s2` and `--init-gain` do not apply with it and are refused.
+  anything is written; not a file the run, or a resume of it, overwrites or deletes, nor one linked to such a file);
+  `--init-s2-corner` zeroes the s2 channel (s2 = s2_c under map2). The warm start from R2 (section 3) is this.
+  `--init-bias`, `--init-bias-s2` and `--init-gain` do not apply with it and are refused.
   - **R2 converted to map2.** Its hidden layers and level channel, with s2 at the corner. It reproduces R2's
     CollidingStreams in C++: L1(rho) 1.38e-2, against 1.38e-2 for R2 and 2.66e-2 for S2MAX.
 - **`--clip-early`** (section 6) clips from the first iterations.
@@ -155,7 +155,8 @@ Such stagnation problems were missing from the training data.
     before anything is written: unknown buckets, `--val-every` or `--val` below 1, a batch outside 1 to `--pool` or not
     divisible by the number of devices, a negative `--iters` or `--seed`, `--sel-N` below 3, and a non-finite or
     negative `--lr` or `--init-gain` (or a non-finite `--init-bias*`). Pools and validation sets may have any size:
-    they run in chunks padded to a multiple of the devices.
+    they run in chunks padded to a multiple of the devices. A bucket left with fewer than `--batch` problems, or with
+    no validation problem, by the problems whose baseline run is invalid stops the run with a message.
 
 **A design caveat.** The stagnation family and the warm start were chosen after seeing CollidingStreams, a suite case,
 fail. The well-resolved smooth data were chosen after seeing smooth at N = 400 fail. The selection set stays

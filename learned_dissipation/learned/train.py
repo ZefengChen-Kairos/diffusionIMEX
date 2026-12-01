@@ -575,6 +575,8 @@ def _chunks(n, chunk, n_dev):
 def lw_baseline(bucket, pool, n_dev, chunk=64, opts=OPTS_LW, key="es_lw", rho_weighted=False):
     """Window-end errors of a baseline dose for every problem of the pool (key 'es_lw': LW-FCT); problems whose
     baseline run is invalid or not finite are dropped."""
+    if not len(pool["cfl"]):   # (every problem dropped by an earlier pass)
+        return {**pool, key: np.zeros((0, bucket.n_seg))}, 0
     fwd = make_forward(bucket, opts, n_dev, rho_weighted)
     es, valid = [], []
     for k, ix in _chunks(len(pool["cfl"]), chunk, n_dev):
@@ -669,8 +671,8 @@ def main():
                     help="rounds 2-3: the Riemann data of round 2 or 3 (round 3 adds stagnation problems)")
     ap.add_argument("--init-from", default=None,
                     help="start from these weights (netio format, read as host1d/ldo_net.hpp reads it, the sizes "
-                         "of netio.SIZES; not a file this run overwrites or deletes in --out, nor one linked to such a "
-                         "file) instead of netio.init_lw; "
+                         "of netio.SIZES; not a file this run or a --resume of it overwrites or deletes in --out, nor "
+                         "one linked to such a file) instead of netio.init_lw; "
                          "with --init-s2-corner the s2 channel's output weights and bias are set to 0, i.e. s2 = s2_c "
                          "under map2 (rounds 2-3; e.g. round 1's R2: its level channel, which adds dissipation behind "
                          "strong shocks, with the corner). --init-bias, --init-bias-s2 and --init-gain do not apply "
@@ -791,8 +793,9 @@ def main():
         def written(n):   # a checkpoint of this run: one of its validations
             k = int(n[2:-4])
             return n == f"it{k:05d}.txt" and k <= args.iters and (k % args.val_every == 0 or k == args.iters)
-        outs = [os.path.join(args.out, n) for n in OUTPUTS   # the files this run overwrites or deletes
-                if args.overwrite or not (n == "log.jsonl.tmp" or n == "last.txt" and args.iters < 1)]
+        # the files this run, or a --resume of it (log.jsonl.tmp), overwrites or deletes
+        outs = [os.path.join(args.out, n) for n in OUTPUTS
+                if args.overwrite or not (n == "last.txt" and args.iters < 1)]
         ck = os.path.join(args.out, "ckpt")
         if (args.overwrite or args.save_ckpts) and os.path.isdir(ck):
             outs += [os.path.join(ck, n) for n in sorted(os.listdir(ck))
@@ -800,8 +803,8 @@ def main():
         same = [o for o in outs if os.path.exists(args.init_from) and os.path.exists(o)
                 and os.path.samefile(args.init_from, o)]   # (also through a symbolic or hard link)
         if same:
-            ap.error(f"--init-from {args.init_from} is, or is linked to, {same[0]}, which this run overwrites or "
-                     f"deletes: copy it elsewhere first")
+            ap.error(f"--init-from {args.init_from} is, or is linked to, {same[0]}, which this run (or a --resume of "
+                     f"it) overwrites or deletes: copy it elsewhere first")
         try:   # the checks of ldo_net.hpp
             init_layers = [(np.array(W, dtype=np.float64), np.array(b, dtype=np.float64))
                            for W, b in netio.load(args.init_from)]
@@ -949,6 +952,10 @@ def main():
         fwds[b.name] = make_forward(b, opts_net, n_dev, rho_w)
         emit(dict(event="pool", bucket=b.name, n=len(pools[b.name]["cfl"]), dropped=dropped, n_val=len(vals[b.name]["cfl"]),
                   dropped_val=dropped_v, time=round(time.time() - t0, 1)))
+        n_p, n_v = len(pools[b.name]["cfl"]), len(vals[b.name]["cfl"])
+        if n_p < args.batch or not n_v:   # (a batch draws its problems without replacement)
+            raise SystemExit(f"bucket {b.name}: after the dropped problems, {n_p} of the pool are left (--batch "
+                             f"{args.batch}) and {n_v} of the validation set: use a larger --pool or --val")
     if not resume:
         np.savez_compressed(os.path.join(args.out, "pools.npz"),
                             **{f"{b}_{k}": v for b, p in pools.items() for k, v in p.items()},
