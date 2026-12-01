@@ -129,24 +129,31 @@ Such stagnation problems were missing from the training data.
     reached at Mach 10; below 0.2 of it up to Mach 3).
 - **Defaults.** `train.py --round 3` sets all three. `--clamp-grad`, `--periodic` and `--riemann` select them one by
   one. The round-2 pools regenerate bit for bit.
-- **`--init-from`** starts from given weights (an 8-32-32-2 network, read and checked before anything is written);
-  `--init-s2-corner` zeroes the s2 channel (s2 = s2_c under map2). The warm start from R2 (section 3) is this.
-  `--init-bias`, `--init-bias-s2` and `--init-gain` do not apply with it and are refused.
+- **`--init-from`** starts from given weights (an 8-32-32-2 network, read with the checks of the C++ reader before
+  anything is written; not one of the run's own outputs, which the run deletes or overwrites); `--init-s2-corner`
+  zeroes the s2 channel (s2 = s2_c under map2). The warm start from R2 (section 3) is this. `--init-bias`,
+  `--init-bias-s2` and `--init-gain` do not apply with it and are refused.
   - **R2 converted to map2.** Its hidden layers and level channel, with s2 at the corner. It reproduces R2's
     CollidingStreams in C++: L1(rho) 1.38e-2, against 1.38e-2 for R2 and 2.66e-2 for S2MAX.
 - **`--clip-early`** (section 6) clips from the first iterations.
-- **`--resume`** continues an interrupted run from its last validation, with the run's own arguments and
-  `XLA_FLAGS` (the number of devices is part of the configuration).
+- **`--resume`** continues an interrupted run from its last validation, with the run's own arguments except
+  `--overwrite`, and `XLA_FLAGS` (the number of devices is part of the configuration).
   - **Why.** The container restarted twice during this round.
   - **Tested.** A run stopped after validation 2 and resumed gives the same records, `last.txt` and `best.txt` as an
     uninterrupted one, also with a warm start whose file was deleted in between (a resume reads its parameters from
     `resume.pkl`).
   - **Safeguards.** `resume.pkl` records the run's configuration and a fingerprint of the training code (and of the
     jax, jaxlib and numpy versions). A `resume.pkl` of another configuration is refused, and a resume with changed code
-    is reported (`code_changed` in the log), as it is then not guaranteed to be bit for bit. The log is rewritten
-    atomically. A relative `--init-from` is compared from the directory the run was started from.
+    is reported (`code_changed` in the log), as it is then not guaranteed to be bit for bit. The `resume.pkl` files of
+    the runs in this document predate these records: they are resumed with a warning (`unchecked` in the log). Any
+    `resume.pkl` must match the log, which holds a validation at its iteration. The log is rewritten atomically.
+    `--init-from`, which a resume does not read, is accepted as recorded or as another path to the same file (a
+    relative recorded path is taken from the current directory or from any directory above `--out`).
   - **Fresh runs.** A fresh run refuses a directory that holds a run (its `config.json`). `--overwrite` replaces that
-    run: its outputs, checkpoints included, are deleted first, so none of them stays next to the new run's.
+    run: its outputs, checkpoints included, are deleted first and `config.json` last, so none of them stays next to the
+    new run's (after an interrupted `--overwrite` the directory still holds a run). Unknown buckets, `--val-every 0`,
+    a batch larger than the pool, and a batch or validation set not divisible by the number of devices are refused
+    before anything is written.
 
 **A design caveat.** The stagnation family and the warm start were chosen after seeing CollidingStreams, a suite case,
 fail. The well-resolved smooth data were chosen after seeing smooth at N = 400 fail. The selection set stays
@@ -558,7 +565,7 @@ C++, every method relaxed (`evaluate.py --round 3 --fct-relax 0.25`), against S2
     XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned/train.py --round 3 --riemann 2 \
         --out build/train/r3a --iters 1200 --val-every 50 --sel-N 200 --sel-set disjoint --sel-alt --save-ckpts   # r3a
     python learned/train.py ... --seed 1        # the seed study: --round 3 (r3s1, r3s2) and --round 2 (r2cs1, r2cs2)
-    XLA_FLAGS=... python learned/train.py ... --resume   # after an interruption, with the run's arguments and XLA_FLAGS
+    XLA_FLAGS=... python learned/train.py ... --resume   # after an interruption: the run's arguments but --overwrite
     python learned/evaluate.py <weights> --round 3 --label R3 --extra-N 100,200,800 --extra-cfl 0.2,0.8 --out ... --md ...
     python learned/evaluate.py <weights> --round 3 --fct-relax 0.25 ...   # every method of the operator relaxed
 

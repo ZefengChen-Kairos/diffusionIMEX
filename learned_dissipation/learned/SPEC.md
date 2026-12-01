@@ -170,7 +170,10 @@ line; the header has no free slot), or that the configuration has no validated d
 ## 7. Weights file (`learned/netio.py`)
 
 Text: line 1 `LDONET v1`; line 2 the number of layers `L`; for each layer a line `n_in n_out`, then `n_in` lines of
-`n_out` numbers (the rows of `W`), then one line of `n_out` numbers (`b`). Numbers are written with `%.17g`.
+`n_out` numbers (the rows of `W`), then one line of `n_out` numbers (`b`). Numbers are written with `%.17g`. Both
+readers (`ldo_net.hpp` and `netio.load`) refuse, naming the file and line, a missing or extra number, a non-finite
+number, 0 or more than 64 layers, a layer size outside 1-1024 or unequal to the previous layer's output size, and
+anything but blank lines after the last layer.
 
 ## 8. C++ interface
 
