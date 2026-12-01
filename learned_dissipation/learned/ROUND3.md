@@ -279,12 +279,14 @@ The relaxation raises the upper bound of a cell next to a local maximum of `rho^
 minmod of the three second differences around the cell (the lower bound next to a minimum likewise). `kappa >= 1/8`
 covers the exact translation of a parabola.
 
-- **The first version failed.** It had no further condition and made the Riemann problems worse overall, for every
-  `kappa` in {0.125, 0.25, 0.5, 1} and every dose:
-  - Lax 12-41 % worse, Toro5 17-77 %;
-  - Toro3 with LW-FCT at `kappa = 0.5`: 8.7 times the error.
-  
-  A few (problem, dose, `kappa`) combinations gained slightly, e.g. TwoRare by up to 0.6 %.
+- **The first version failed.** It had no further condition. On the 10 Riemann problems of the suite (N = 400), with
+  LW-FCT, S2MAX, the control and R3 and `kappa` in {0.125, 0.25, 0.5, 1}, it made 124 of the 160 combinations worse:
+  - Lax 12-41 %, Toro5 17-77 %;
+  - RP0 1.5-1.9 times, and 55-187 times in three combinations;
+  - Toro3 with LW-FCT at `kappa = 0.125` did not reach the final time: its time step collapsed.
+
+  These numbers are for the current code with `fctratio=0`. Before the transmissive-boundary fix below, Toro3 with
+  LW-FCT at `kappa = 0.5` reached 8.7 times the error instead.
 - **The cause.** The cells it relaxed there are the dispersive wiggles behind shocks. Their curvature has one sign
   over three cells, but it varies strongly from cell to cell. On the plain runs of Lax and Toro3 (LW-FCT, N = 400) the
   median ratio `min |d| / max |d|` of those cells is 0.20 and 0.11, and 2 % reach 0.75. A relaxation proportional to
@@ -352,11 +354,76 @@ The suite and the sweeps, every method of the operator with `fctrelax=0.25` (`ev
 - **On the relaxed host it now loses to S2MAX on smooth flow:** 1.024 by group, 1.191 at N = 400, cfl 0.4. It still
   wins on the contacts (0.794) and the Riemann problems (0.925, from 0.952).
 
-<!-- RELAX-R3X -->
+### 7.5 A network trained on the relaxed host (r3x)
+
+r3x is the r3 recipe on the relaxed host (`train.py --round 3 --fct-relax 0.25`, seed 0). The loss normalisation and
+the selection baselines are relaxed as well. Its disjoint-set score is best at iteration 100 (0.9914 of the relaxed
+S2MAX) and stays at 1.00-1.02 afterwards.
+
+**The run was interrupted twice.**
+- **A bug fix.** The first r3x run (before the transmissive-boundary fix of 7.2) was stopped and discarded.
+- **A full disk.** The second run was resumed from its iteration-50 checkpoint with `--resume`; one log record had
+  been cut off and was dropped.
+
+C++, every method relaxed (`evaluate.py --round 3 --fct-relax 0.25`), against S2MAX on the same host:
+
+| | r3x it 100 | r3 it 450 (trained on the plain bounds) |
+|---|---|---|
+| suite (21) | 0.954 | 0.936 |
+| sweeps (50) | 0.964 | 0.941 |
+| vs LW-FCT / vs LW+s2f0.85 | 0.694 / 0.981 | 0.681 / 0.963 |
+| smooth / contacts / Riemann / pulses and blast | 0.954 / 0.919 / 0.959 / 0.983 | 1.024 / 0.794 / 0.925 / 0.968 |
+| smooth, cfl 0.4, N = 400 | 0.932 | 1.191 |
+| CollidingStreams | 1.005 | 1.055 |
+| RP0, Toro3, Toro4 | 0.853, 0.936, 0.930 | 0.718, 0.846, 0.836 |
+| better than S2MAX on | 14 / 21 | 13 / 21 |
+
+**Resolution study** on the relaxed host (twin, network / S2MAX):
+
+| N | cfl | eps = 1 | M = 0.3 | M = 0.05 |
+|---|---|---|---|---|
+| 100 | 0.5 | 1.025 (r3: 1.172) | 0.990 (1.345) | 0.967 (1.541) |
+| 200 | 0.5 | 1.087 (1.339) | 1.084 (1.529) | 1.054 (1.690) |
+| 200 | 0.9 | 1.041 (1.033) | 1.063 (1.054) | 1.184 (1.330) |
+
+- **Smooth flow is solved.** Trained on the relaxed host, the network no longer loses to S2MAX on smooth flow: 0.954
+  on the suite's smooth cases. Its penalty on well-resolved waves drops from 1.34-1.69 to 1.05-1.09 at N = 200, cfl
+  0.5.
+- **The contacts and shock tubes pay for it.** The contacts gain 8 % instead of 21 %, RP0 15 % instead of 28 %, and
+  Toro3 and Toro4 6-7 % instead of 15-16 %.
+- **Net effect.** On the relaxed host, r3 used as trained (0.936) beats r3x (0.954). In absolute L1, r3x on the
+  relaxed host equals r3 on the plain host (suite 1.008, sweeps 0.999).
+- **What this says.** The contact gain and the smooth-flow penalty come from the same thing: `s2` beyond the corner.
+  With the features of SPEC section 2 the network cannot have one without the other. On the relaxed host the corner
+  is better on smooth flow, so training and selection move the network back toward it everywhere. r3x is a single
+  seed, and its selected checkpoint is an early one (iteration 100).
 
 ## 8. Assessment and next steps
 
-<!-- ASSESSMENT -->
+**What round 3 settled**
+1. **The level channel.** It was dead in round 2 and is live now, but the trained network still keeps the level on the
+   frontier everywhere. It gets the dissipation it wants at shocks from `s2` beyond the corner, which raises `mu_min`.
+   The training objective does not reward R2's dissipation behind strong shocks: started from R2, the network loses it
+   within 50 iterations. Recovering it would take an objective that weights strong collisions (stagnation problems,
+   longer horizons), not a different mapping.
+2. **Well-resolved smooth flow.** The new data shrink the network's penalty there by a quarter to a third, but do not
+   remove it. Its effective dispersion coefficient on smooth flow stays at 0.80-0.86, beyond the corner (0.75), which
+   is best for resolved waves. No feature measures the resolution directly; one (for example
+   `|d| / |rho_{i+1} - rho_{i-1}|`, about `k dx / 2` for a resolved wave) is the obvious next step.
+3. **The FCT relaxation at smooth extrema.** It is a cheap and robust host improvement for every dose: S2MAX gains
+   2.9 % on the suite and 8 % on smooth flow, and loses nothing measurable elsewhere. The ratio test is essential: the
+   relaxation without it fed the dispersive wiggles behind shocks.
+<!-- ASSESS-R3X -->
+<!-- ASSESS-SEEDS -->
+
+**Next steps (round 4)**
+- Make the relaxed bounds part of the host (`kappa = 1/4`, `sigma = 1/2`) for training and evaluation.
+- A resolution-aware input feature, and a mild preference for the corner on resolved smooth flow.
+- If dissipation behind strong shocks is wanted: weight stagnation and strong-collision problems in the objective, or
+  train them over longer horizons.
+- Regularise the derivative of the pressure smoothness features near the floor (section 6), so that `--clip-early`
+  is not needed.
+- Report every learned result as a mean over at least three seeds (section 4.1).
 
 ## Commands
 

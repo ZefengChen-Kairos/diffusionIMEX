@@ -841,7 +841,11 @@ and the FCT of section 5 runs with these bounds (the ratios `Q^+- / P^+-`, the f
 
 - **Why the conditions.** Without the ratio test (sigma = 0), the relaxation acted on the dispersive wiggles behind
   shocks: their curvature has one sign over three cells, and a relaxation proportional to it lets them grow step by
-  step. Lax got 12-41 % worse with every dose and kappa in {1/8, 1/4, 1/2, 1}, Toro3 with LW-FCT up to 8.7 times.
+  step. On the 10 Riemann problems of the suite (N = 400) with LW-FCT, S2MAX, the control `s2f=0.85` and r3, and
+  kappa in {1/8, 1/4, 1/2, 1}, 124 of the 160 combinations got worse:
+  - Lax 12-41 %, Toro5 17-77 %;
+  - RP0 1.5-1.9 times, and 55-187 times in three combinations;
+  - Toro3 with LW-FCT at kappa = 1/8 did not reach T: its time step collapsed.
   The ratio test is a smooth-extremum test like MOOD's `u2` detection (Diot, Clain and Loubere 2012): curvatures of
   one sign and of comparable size (sigma = 1/2 is this operator's choice).
   - For the cell averages of a cosine with `m` cells per wavelength, the test passes at the cell of the maximum for
@@ -899,6 +903,6 @@ ratios, so with `fct_grad = 'reg'` the pad `fct_grad_delta * mx` uses the relaxe
 - **verify_prototype (check 10).** On the suite cases of check 9, smooth N = 200, colliding and blast, with LW-FCT,
   S2MAX and a random map2 network:
   - the relaxed FCT bounds, the band, the joint set, the domain, finite states, conservation on the periodic tests;
-  - S2MAX's gain on smooth at cfl 0.4 (L1 at most 0.95 of the plain run's);
+  - on smooth at cfl 0.4 a changed result (LW-FCT and S2MAX) and S2MAX's gain (L1 at most 0.95 of the plain run's);
   - `fctrelax=0` and `kappa = 1e-300` writing the plain run's output file;
   - the refusals.

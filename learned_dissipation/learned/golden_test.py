@@ -1,7 +1,7 @@
 """Golden test of the learned dose (learned/SPEC.md, sections 10-13): the C++ operator against the JAX twin.
 
-    python learned_dissipation/learned/golden_test.py               # everything (24 min with --workers 2 on 4 cores,
-                                                                    # 2 of them busy with a training run)
+    python learned_dissipation/learned/golden_test.py               # everything (32 min with --workers 2 on 4 cores
+                                                                    # that a training run kept busy)
     python learned_dissipation/learned/golden_test.py --skip bench,grad --only sod,blast
         --only <s,...>   run only the cases whose label contains one of the substrings (the LeBlanc check of part 7:
                          label 'leblanc cfl=0.9 N=400 host pos'; part 8: e.g. 'map2', 's2f=', 'netcorner'; part 9:

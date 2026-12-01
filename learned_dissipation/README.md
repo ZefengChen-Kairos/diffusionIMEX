@@ -258,7 +258,7 @@ section 13; off by default).
 
     python learned_dissipation/experiments/verify_prototype.py      # about 11 min (checks 1-10)
     python learned_dissipation/experiments/run_suite.py [--quick]
-    python learned_dissipation/learned/golden_test.py               # about 21 min, 4 cores (needs jax, float64 on CPU)
+    python learned_dissipation/learned/golden_test.py               # 25-35 min, 4 cores (needs jax, float64 on CPU)
     XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned_dissipation/learned/train.py \
         --round 1 --out learned_dissipation/build/train/r1          # round 1: 1-1.3 s per iteration on 4 CPUs
     python learned_dissipation/learned/evaluate.py learned_dissipation/learned/weights/round1/r2_it250.txt --round 1 \
