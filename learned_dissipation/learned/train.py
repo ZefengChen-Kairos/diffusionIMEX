@@ -642,6 +642,12 @@ def main():
                          "channel's output weights and bias are set to 0, i.e. s2 = s2_c under map2 (e.g. round 1's R2: its "
                          "level channel, which adds dissipation behind strong shocks, with the corner)")
     ap.add_argument("--init-s2-corner", action="store_true", help="see --init-from")
+    ap.add_argument("--clip-early", action="store_true",
+                    help="clip from the first iterations: per-problem clipping from iteration 1 (its cap from the "
+                         "batch's own median there, then from >= 16 norms), global clipping from iteration 2, with the "
+                         "clipped norms in the history (an outlier cannot raise the cap). Without it, as in runs "
+                         "r2b-r3: per-problem clipping after 64 norms, global after 20, so an outlier gradient in the "
+                         "first iterations reaches Adam unclipped (run r3w_poisoned: 1.2e21 at iteration 3 froze it)")
     ap.add_argument("--resume", action="store_true",
                     help="continue the run in --out from its last validation (resume.pkl), bit for bit as without the "
                          "interruption (the environment variable TRAIN_STOP_AFTER=<it> stops a run after that "
@@ -860,10 +866,15 @@ def main():
                                                     jnp.asarray(P["prob"][idx]), jnp.asarray(P["es_base"][idx]))
             else:   # per-problem clipping at 5x the running median of this bucket's per-problem gradient norms
                 pn = pnorms.setdefault(b.name, [])
-                cap = 5.0 * float(np.median(pn[-500:])) if len(pn) >= 64 else float("inf")
-                s, nv, g, L, ok, es, gn_p = steps[b.name](params, jnp.asarray(P["state"][idx]),
-                                                          jnp.asarray(P["cfl"][idx]), jnp.asarray(P["prob"][idx]),
-                                                          jnp.asarray(P["es_base"][idx]), jnp.float64(cap))
+                cap = 5.0 * float(np.median(pn[-500:])) if len(pn) >= (16 if args.clip_early else 64) else float("inf")
+                batch = (jnp.asarray(P["state"][idx]), jnp.asarray(P["cfl"][idx]), jnp.asarray(P["prob"][idx]),
+                         jnp.asarray(P["es_base"][idx]))
+                if args.clip_early and not np.isfinite(cap):   # first iteration: the cap from this batch's median
+                    out0 = steps[b.name](params, *batch, jnp.float64(np.inf))   # (s, nv, g, L, ok, es, gn_p)
+                    gn0, ok0 = np.asarray(out0[6]), np.asarray(out0[4])
+                    fin = ok0 & np.isfinite(gn0)
+                    cap = 5.0 * float(np.median(gn0[fin])) if np.any(fin) else float("inf")
+                s, nv, g, L, ok, es, gn_p = steps[b.name](params, *batch, jnp.float64(cap))
                 gn_p, ok_np = np.asarray(gn_p), np.asarray(ok)
                 pn.extend(gn_p[ok_np].tolist())
                 rec[b.name + "_pclip"] = int(np.sum(gn_p[ok_np] > cap))
@@ -879,12 +890,12 @@ def main():
             rec["skipped"] = True
             emit(rec)
             continue
-        if len(norms) >= 20:
+        if len(norms) >= (1 if args.clip_early else 20):
             cap = 5.0 * float(np.median(norms[-100:]))
             if gn > cap:
                 g_tot = T.clip_by_global_norm(g_tot, cap)
                 rec["clipped"] = round(gn / cap, 2)
-        norms.append(gn)
+        norms.append(min(gn, cap) if args.clip_early and len(norms) >= 1 else gn)
         params, st = adam_update(params, g_tot, st, lr)
         rec["time"] = round(time.time() - t0, 1)
         emit(rec)
