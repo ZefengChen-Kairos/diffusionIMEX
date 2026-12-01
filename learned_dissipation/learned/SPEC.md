@@ -817,10 +817,10 @@ A smooth maximum moving across the grid raises the largest cell average: a parab
 (`d = rho_{i-1} - 2 rho_i + rho_{i+1}` of its cell averages), translated by `nu` cells in one step, raises it by
 `(|d| / 2) nu (1 - nu)` when it starts on a cell face (up to `|d| / 8`). The plain bounds forbid that, so FCT clips
 smooth extrema, step after step (terracing). On the smooth suite case at cfl 0.4 this costs S2MAX 9-20 % of its L1
-error (N = 100-400; FCT off: 0.909, 0.842, 0.796 of FCT on), concentrated at the maximum; at cfl 0.95 nothing. On a
+error (N = 100-400; FCT off: 0.909, 0.842, 0.796 of FCT on), concentrated at the maxima; at cfl 0.95 nothing. On a
 single-mode entropy wave of amplitude 1e-3 at eps = 1 it costs nothing measurable, but at M = 0.05 and amplitude 0.3
 the relaxation below reduces S2MAX's error by 4-8 % at cfl 0.5 and by 26-33 % at cfl 0.9 (N = 50-200;
-`learned/ROUND3.md`, section 7.5).
+`learned/ROUND3.md`, section 7.1).
 
 ### Relaxed bounds (`fctrelax=<kappa>`, `Params::fct_relax`; `fctratio=<sigma>`, `Params::fct_relax_ratio`)
 
@@ -846,7 +846,7 @@ and the FCT of section 5 runs with these bounds (the ratios `Q^+- / P^+-`, the f
   step. On the 10 Riemann problems of the suite (N = 400) with LW-FCT, S2MAX, the control `s2f=0.85` and r3, and
   kappa in {1/8, 1/4, 1/2, 1}, 124 of the 160 combinations got worse:
   - Lax 12-41 %, Toro5 17-77 %;
-  - RP0 1.5-1.9 times, and 55-187 times in three combinations;
+  - RP0 1.5-2.0 times, and 55-187 times in three combinations;
   - Toro3 with LW-FCT at kappa = 1/8 did not reach T: its time step collapsed.
   The ratio test is a smooth-extremum test like MOOD's `u2` detection (Diot, Clain and Loubere 2012): curvatures of
   one sign and of comparable size (sigma = 1/2 is this operator's choice).
@@ -863,7 +863,8 @@ and the FCT of section 5 runs with these bounds (the ratios `Q^+- / P^+-`, the f
   relaxation away from the feet and tops of smeared jumps, where the curvature has one sign over a few cells.
 - **Not at a transmissive boundary.** The clamped extension repeats the boundary value, so a monotone profile looks
   like an extremum at the boundary cell and `d_0 = rho_1 - rho_0` is a first difference. Without the last condition
-  the relaxation acted there (RP0 with S2MAX: final density changed by up to 4.6e-5; found in review).
+  the relaxation acted there (RP0 with S2MAX: final density changed by up to 4.6e-5 absolute, 5e-8 relative; found
+  in review).
 - **The amount.** `kappa |c|` with `kappa >= 1/8` covers the exact translation of a parabola for every `nu`
   (`|c| = |d|` for a parabola). Nothing else bounds the excess; there is no relative cap.
 

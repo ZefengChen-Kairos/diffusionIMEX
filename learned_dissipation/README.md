@@ -233,10 +233,12 @@ section 13; off by default).
 <!-- README-R3-SEEDS -->
 * **FCT bounds relaxed at smooth extrema** (`fctrelax=0.25`, `learned/SPEC.md` section 13, off by default). The
   relaxation acts only where the curvature is smooth (MOOD-like ratio test).
-  - S2MAX gains 2.9 % on the suite and 8 % on smooth flow, with nothing measurable lost elsewhere.
+  - S2MAX gains 2.9 % on the suite (8 % on smooth flow, 3.6 % on Toro3 and Toro4), with nothing measurable lost
+    elsewhere.
   - Without the ratio test the relaxation is unstable behind shocks.
-  - A network trained on the relaxed host (r3x) no longer loses to S2MAX on smooth flow but keeps less of the contact
-    gain. On the relaxed host r3 as trained (0.936 of S2MAX) is still the better network.
+  - A network trained on the relaxed host (r3x) beats S2MAX on the smooth suite cases on average (0.954, against 1.024
+    for r3). It still loses up to 4 % at cfl 0.95 and 4-18 % on the well-resolved waves at N = 200, and it keeps less
+    of the contact gain. On the relaxed host r3 as trained (0.936 of S2MAX) is still the better network.
 
 ## Layout
 
