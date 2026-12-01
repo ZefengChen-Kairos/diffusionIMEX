@@ -778,13 +778,21 @@ def main():
         # (what a default means can change with the code: run r3a predates the stagnation problems, so its
         # configuration, without a 'riemann' key, is reproduced from scratch by --round 3 --riemann 2; a resume needs
         # no such argument, its pools come from pools.npz). 'out' is where the run is, whatever its spelling;
-        # init_from is compared as a real path.
+        # init_from is compared as a real path, a relative one from the directory the run was started from.
         defaults = {a.dest: a.default for a in ap._actions}
+
+        def started_from():   # the directory the run was started from, where its recorded relative paths start: the
+            # recorded 'out' is a tail of --out's real path (None if not, e.g. a renamed run directory)
+            rec = old.get("out")
+            if not rec or os.path.isabs(rec):
+                return None
+            here, tail = os.path.realpath(args.out).split(os.sep), os.path.normpath(rec).split(os.sep)
+            return os.sep.join(here[:-len(tail)]) if len(here) > len(tail) and here[-len(tail):] == tail else None
 
         def same(k):
             a, b = cfg.get(k), old.get(k)
             if k == "init_from" and a and b:
-                return os.path.realpath(a) == os.path.realpath(b)
+                return os.path.realpath(a) == os.path.realpath(os.path.join(started_from() or os.getcwd(), b))
             return json.dumps(a) == json.dumps(b)
         # with --init-from the init_lw options are unused (null now; earlier configurations recorded their defaults)
         unused = ("init_bias", "init_bias_s2", "init_gain") if args.init_from else ()
