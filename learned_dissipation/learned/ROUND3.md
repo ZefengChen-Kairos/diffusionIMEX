@@ -129,15 +129,21 @@ Such stagnation problems were missing from the training data.
     reached at Mach 10; below 0.2 of it up to Mach 3).
 - **Defaults.** `train.py --round 3` sets all three. `--clamp-grad`, `--periodic` and `--riemann` select them one by
   one. The round-2 pools regenerate bit for bit.
-- **`--init-from`** starts from given weights; `--init-s2-corner` zeroes the s2 channel (s2 = s2_c under map2). The
-  warm start from R2 (section 3) is this.
+- **`--init-from`** starts from given weights (an 8-32-32-2 network, read and checked before anything is written);
+  `--init-s2-corner` zeroes the s2 channel (s2 = s2_c under map2). The warm start from R2 (section 3) is this.
+  `--init-bias`, `--init-bias-s2` and `--init-gain` do not apply with it and are refused.
   - **R2 converted to map2.** Its hidden layers and level channel, with s2 at the corner. It reproduces R2's
     CollidingStreams in C++: L1(rho) 1.38e-2, against 1.38e-2 for R2 and 2.66e-2 for S2MAX.
 - **`--clip-early`** (section 6) clips from the first iterations.
-- **`--resume`** continues an interrupted run from its last validation.
+- **`--resume`** continues an interrupted run from its last validation, with the run's own arguments and
+  `XLA_FLAGS` (the number of devices is part of the configuration).
   - **Why.** The container restarted twice during this round.
   - **Tested.** A run stopped after validation 2 and resumed gives the same records, `last.txt` and `best.txt` as an
-    uninterrupted one.
+    uninterrupted one, also with a warm start whose file was deleted in between (a resume reads its parameters from
+    `resume.pkl`).
+  - **Safeguards.** `resume.pkl` records the run's configuration and a fingerprint of the training code. A fresh run
+    deletes an earlier run's `resume.pkl`, a `resume.pkl` of another configuration is refused, and a resume with
+    changed code is reported (`code_changed` in the log), as it is not bit for bit. The log is rewritten atomically.
 
 **A design caveat.** The stagnation family and the warm start were chosen after seeing CollidingStreams, a suite case,
 fail. The well-resolved smooth data were chosen after seeing smooth at N = 400 fail. The selection set stays
@@ -154,6 +160,9 @@ The runs of this section use seed 0 (other seeds: section 4.1), 1200 iterations 
 | r3a | clamp_grad = pass, smooth modes (no stagnation problems); stopped at it 486 by a container restart | it 450 | 0.9907 |
 | r3 | clamp_grad = pass, smooth modes, stagnation problems | it 450 | 0.9881 |
 | r3w | as r3, warm start from R2 (level), s2 at the corner, `--clip-early`; unstable, stopped at it 234 | it 0 (the start) | 0.9931 |
+
+r3a predates the stagnation family and `--riemann`: its configuration has no `riemann` key, and `--round 3` now
+includes the stagnation problems. It is reproduced by `--round 3 --riemann 2` (its pools regenerate bit for bit).
 
 **r3w loses R2's shock dissipation, then the level crosses the frontier unchecked.** The raw level `z0` of its
 checkpoints, from C++ last-step dumps (N = 400):
@@ -329,7 +338,7 @@ A first warm-start run (`r3w_poisoned`) stopped learning at iteration 3.
   clipping from iteration 2, and the clipped norms in the history.
   - With it, r3w trains past the explosion: gradient norms 12-34, never clipped globally in the first 50 iterations.
     Its later instability is the other problem (section 3).
-  - The default stays off, so r2b-r3 reproduce; their norms stayed below 9.
+  - The default stays off, so r2b-r3 reproduce (r3a with `--riemann 2`, section 3); their norms stayed below 9.
 - **Open.** The feature derivative near the floor itself is not regularised. A gradient-only regularisation (like
   `fct_grad = 'reg'`) would remove the outliers at the source.
 
@@ -543,8 +552,10 @@ C++, every method relaxed (`evaluate.py --round 3 --fct-relax 0.25`), against S2
         --init-from learned/weights/round1/r2_it250.txt --init-s2-corner
     XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned/train.py --round 3 --fct-relax 0.25 \
         --out build/train/r3x --iters 1200 --val-every 50 --sel-N 200 --sel-set disjoint --sel-alt --save-ckpts
+    XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned/train.py --round 3 --riemann 2 \
+        --out build/train/r3a --iters 1200 --val-every 50 --sel-N 200 --sel-set disjoint --sel-alt --save-ckpts   # r3a
     python learned/train.py ... --seed 1        # the seed study: --round 3 (r3s1, r3s2) and --round 2 (r2cs1, r2cs2)
-    python learned/train.py ... --resume       # after an interruption, with the run's own arguments
+    XLA_FLAGS=... python learned/train.py ... --resume   # after an interruption, with the run's arguments and XLA_FLAGS
     python learned/evaluate.py <weights> --round 3 --label R3 --extra-N 100,200,800 --extra-cfl 0.2,0.8 --out ... --md ...
     python learned/evaluate.py <weights> --round 3 --fct-relax 0.25 ...   # every method of the operator relaxed
 

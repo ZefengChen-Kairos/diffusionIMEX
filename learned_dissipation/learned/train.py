@@ -23,7 +23,8 @@ set, --save-ckpts keeps the weights of every validation.
   * A tenth of the Riemann problems are stagnation problems (RIEMANN_MIX3): equal and opposite streams whose collision
     point stays at rest, where the loss rewards dissipation behind the shocks.
 --clamp-grad, --periodic and --riemann select the changes one by one (ablations). --resume continues an interrupted
-run from its last validation, bit for bit as without the interruption.
+run from its last validation, bit for bit as without the interruption if the code is unchanged (resume.pkl records a
+fingerprint of the training code; a resume with other code is reported, not refused).
 
 --round 2 reproduces round 2 (learned/ROUND2.md); --round 1 reproduces round 1 (learned/ROUND1.md), as described below.
 
@@ -52,7 +53,8 @@ backpropagation: the state entering each window of K steps is under stop_gradien
 its own loss term.  Adam (written out below), warm-up and cosine decay, global-norm clipping at 5x the running
 median norm.  Initialisation netio.init_lw with output biases (-4, 0): a = tanh(-4) = -0.99933, s2 ~ 0, i.e. LW-FCT
 up to 7e-4 nu (1 - nu) of extra dissipation.  Outputs in <out>: config.json, log.jsonl, best.txt / last.txt
-(netio format, read by host1d/ldo_net.hpp), pools.npz (the LW baselines of the pools).
+(netio format, read by host1d/ldo_net.hpp), pools.npz (the LW baselines of the pools), resume.pkl (the state after the
+last validation; --resume needs it, pools.npz and config.json), ckpt/ (--save-ckpts).
 """
 import argparse
 import dataclasses
@@ -617,6 +619,18 @@ def to_numpy(params):
     return [(np.asarray(W), np.asarray(b)) for W, b in params]
 
 
+def code_fingerprint():
+    """sha256 of the training code (this file, the twin and the modules it uses): recorded in resume.pkl and compared on
+    --resume, which is bit for bit only with the same code."""
+    import hashlib
+    h = hashlib.sha256()
+    here = os.path.dirname(os.path.abspath(__file__))
+    for name in ("train.py", "twin.py", "exact.py", "netio.py", "bands_jax.py"):
+        with open(os.path.join(here, name), "rb") as f:
+            h.update(name.encode() + b"\0" + f.read())
+    return h.hexdigest()
+
+
 # ------------------------------------------------------------------------------------------------------------
 def main():
     ap = argparse.ArgumentParser()
@@ -629,8 +643,9 @@ def main():
     ap.add_argument("--lr", type=float, default=2e-3)
     ap.add_argument("--seed", type=int, default=0)
     ap.add_argument("--round", type=int, choices=(1, 2, 3), default=3,
-                    help="3: round 2 with clamp_grad=pass and the periodic mix with single low modes; 2: round-2 host, "
-                         "map2, round-2 data and loss, selection set; 1: reproduces round 1")
+                    help="3: round 2 with clamp_grad=pass, the periodic mix with 1-3 low modes and the Riemann mix "
+                         "with stagnation problems; 2: round-2 host, map2, round-2 data and loss, selection set; 1: "
+                         "reproduces round 1")
     ap.add_argument("--clamp-grad", choices=("exact", "pass"), default=None,
                     help="rounds 2-3: gradient of the map2 clamps (twin Opts.clamp_grad; default pass in round 3, exact "
                          "in round 2)")
@@ -639,36 +654,43 @@ def main():
     ap.add_argument("--riemann", type=int, choices=(2, 3), default=None,
                     help="rounds 2-3: the Riemann data of round 2 or 3 (round 3 adds stagnation problems)")
     ap.add_argument("--init-from", default=None,
-                    help="start from these weights (netio format) instead of netio.init_lw; with --init-s2-corner the s2 "
-                         "channel's output weights and bias are set to 0, i.e. s2 = s2_c under map2 (e.g. round 1's R2: its "
-                         "level channel, which adds dissipation behind strong shocks, with the corner)")
-    ap.add_argument("--init-s2-corner", action="store_true", help="see --init-from")
+                    help="start from these weights (netio format, the sizes of netio.SIZES) instead of netio.init_lw; "
+                         "with --init-s2-corner the s2 channel's output weights and bias are set to 0, i.e. s2 = s2_c "
+                         "under map2 (rounds 2-3; e.g. round 1's R2: its level channel, which adds dissipation behind "
+                         "strong shocks, with the corner). --init-bias, --init-bias-s2 and --init-gain do not apply "
+                         "(refused; config.json records them as null)")
+    ap.add_argument("--init-s2-corner", action="store_true", help="see --init-from (rounds 2-3)")
     ap.add_argument("--clip-early", action="store_true",
-                    help="clip from the first iterations: per-problem clipping from iteration 1 (its cap from the "
-                         "batch's own median there, then from >= 16 norms), global clipping from iteration 2, with the "
-                         "clipped norms in the history (an outlier cannot raise the cap). Without it, as in runs "
-                         "r2b-r3: per-problem clipping after 64 norms, global after 20, so an outlier gradient in the "
-                         "first iterations reaches Adam unclipped (run r3w_poisoned: 1.2e21 at iteration 3 froze it)")
+                    help="rounds 2-3: clip from the first iterations: per-problem clipping from iteration 1 (its cap "
+                         "from the batch's own median there, then from >= 16 norms), global clipping from iteration 2, "
+                         "with the clipped norms in the history (an outlier cannot raise the cap). Without it, as in "
+                         "runs r2b-r3: per-problem clipping after 64 norms, global after 20, so an outlier gradient in "
+                         "the first iterations reaches Adam unclipped (run r3w_poisoned: a batch gradient of 1.2e21 at "
+                         "iteration 3 stopped its learning)")
     ap.add_argument("--resume", action="store_true",
-                    help="continue the run in --out from its last validation (resume.pkl), bit for bit as without the "
-                         "interruption (the environment variable TRAIN_STOP_AFTER=<it> stops a run after that "
-                         "validation, to test this)")
+                    help="continue the run in --out from its last validation (resume.pkl), with the run's own "
+                         "arguments (and XLA_FLAGS: the number of devices is part of the configuration); bit for bit as "
+                         "without the interruption if the code is unchanged (the environment variable "
+                         "TRAIN_STOP_AFTER=<it> stops a run after that validation, to test this)")
     ap.add_argument("--init-bias", type=float, default=None,
-                    help="output bias of the level channel (default: -4 in round 1 (a = tanh), -1 in round 2 (a = z0))")
-    ap.add_argument("--init-bias-s2", type=float, default=0.0, help="output bias of the s2 channel")
+                    help="output bias of the level channel (default: -4 in round 1 (a = tanh), -1 in rounds 2-3 "
+                         "(a = z0))")
+    ap.add_argument("--init-bias-s2", type=float, default=None, help="output bias of the s2 channel (default 0)")
     ap.add_argument("--init-gain", type=float, default=None,
-                    help="scale of the initial output weights (default 0.05 in round 1; 0 in round 2: the initial "
+                    help="scale of the initial output weights (default 0.05 in round 1; 0 in rounds 2-3: the initial "
                          "network outputs the corner at every face, so each step is S2MAX's to round-off)")
     ap.add_argument("--baseline", choices=sorted(BASELINES2), default=None,
                     help="normalisation of the loss: lw (LW-FCT), s2max (LW-FCT with s2 at the corner at every face) or "
-                         "front085 (round 2 only: s2f = 0.85 on the exact set); default lw in round 1, s2max in round 2")
+                         "front085 (rounds 2-3: s2f = 0.85 on the exact set); default lw in round 1, s2max in rounds "
+                         "2-3")
     ap.add_argument("--buckets", default=",".join(b.name for b in BUCKETS))
-    ap.add_argument("--sel-N", type=int, default=200, help="round 2: resolution of the selection set")
+    ap.add_argument("--sel-N", type=int, default=200, help="rounds 2-3: resolution of the selection set")
     ap.add_argument("--sel-set", choices=sorted(SELECTION_SETS), default="disjoint",
-                    help="round 2: the selection set that chooses best.txt: disjoint (no problem of the evaluation "
+                    help="rounds 2-3: the selection set that chooses best.txt: disjoint (no problem of the evaluation "
                          "suite) or suite (run r2b: suite problems, not held out)")
     ap.add_argument("--sel-alt", action="store_true",
-                    help="round 2: also score every checkpoint on the other selection set (diagnostic, logged as sel_alt)")
+                    help="rounds 2-3: also score every checkpoint on the other selection set (diagnostic, logged as "
+                         "sel_alt)")
     ap.add_argument("--save-ckpts", action="store_true", help="save the weights at every validation (ckpt/itNNNNN.txt)")
     ap.add_argument("--fct-relax", type=float, default=0.0,
                     help="rounds 2-3: relax the FCT bounds at smooth extrema by this kappa (SPEC section 13; twin "
@@ -682,14 +704,24 @@ def main():
         ap.error("--clamp-grad, --periodic and --riemann apply to rounds 2 and 3")
     if args.clamp_grad is None:
         args.clamp_grad = "pass" if rnd == 3 else "exact"
-    if args.init_bias is None:
-        args.init_bias = -4.0 if rnd == 1 else -1.0
-    if args.init_gain is None:
-        args.init_gain = 0.05 if rnd == 1 else 0.0
+    if rnd == 1 and (args.clip_early or args.init_s2_corner):
+        ap.error("--clip-early and --init-s2-corner apply to rounds 2 and 3")
+    if args.init_s2_corner and not args.init_from:
+        ap.error("--init-s2-corner needs --init-from")
+    if args.init_from:   # the output layer comes from the file: the init_lw options do not apply
+        if args.init_bias is not None or args.init_bias_s2 is not None or args.init_gain is not None:
+            ap.error("--init-bias, --init-bias-s2 and --init-gain do not apply with --init-from")
+    else:
+        if args.init_bias is None:
+            args.init_bias = -4.0 if rnd == 1 else -1.0
+        if args.init_bias_s2 is None:
+            args.init_bias_s2 = 0.0
+        if args.init_gain is None:
+            args.init_gain = 0.05 if rnd == 1 else 0.0
     if args.baseline is None:
         args.baseline = "lw" if rnd == 1 else "s2max"
     if rnd == 1 and args.baseline not in BASELINES:
-        ap.error("--baseline front085 needs --round 2")
+        ap.error("--baseline front085 needs --round 2 or 3")
     if rnd == 1 and args.fct_relax != 0.0:
         ap.error("--fct-relax applies to rounds 2 and 3")
     if not (args.fct_relax >= 0.0 and math.isfinite(args.fct_relax)) or not (0.0 <= args.fct_ratio <= 1.0):
@@ -697,6 +729,18 @@ def main():
     if args.fct_relax == 0.0 and args.fct_ratio != 0.5:
         ap.error("--fct-ratio needs --fct-relax")
     relax = dict(fct_relax=args.fct_relax, fct_relax_ratio=args.fct_ratio) if args.fct_relax != 0.0 else {}
+    init_layers = None
+    if args.init_from and not args.resume:   # read and checked before anything is written (a resumed run takes its
+        # parameters from resume.pkl and does not read the file)
+        try:
+            init_layers = [(np.array(W, dtype=np.float64), np.array(b, dtype=np.float64))
+                           for W, b in netio.load(args.init_from)]
+            T.check_net(T.as_params(init_layers))
+        except (OSError, AssertionError, ValueError, IndexError) as e:
+            ap.error(f"--init-from {args.init_from}: {e}")
+        sizes = [init_layers[0][0].shape[0]] + [W.shape[1] for W, _ in init_layers]
+        if sizes != list(netio.SIZES):
+            ap.error(f"--init-from {args.init_from}: layer sizes {sizes}, the training needs {list(netio.SIZES)}")
 
     def host(o):   # the run's host: the round-2 host, with the relaxed FCT bounds if asked (SPEC section 13)
         return dataclasses.replace(o, **relax) if relax else o
@@ -718,20 +762,43 @@ def main():
                opts_net=opts_dict(opts_net), opts_base=opts_dict(base_opts), sizes=netio.SIZES)
     if not relax:
         cfg.pop("fct_relax"), cfg.pop("fct_ratio")
+    code_fp = code_fingerprint()
     rs_path = os.path.join(args.out, "resume.pkl")
     resume = None
     if args.resume:   # the saved state of the last validation; the configuration must be the run's own
+        if not os.path.exists(rs_path):
+            raise SystemExit(f"--resume: no {rs_path} (the run stopped before its first validation, or it predates "
+                             f"resume.pkl; start it again without --resume)")
         with open(rs_path, "rb") as f:
             resume = pickle.load(f)
         with open(os.path.join(args.out, "config.json")) as f:
             old = json.load(f)
         # a key the run's configuration lacks is no difference where the new value is the option's default (an option
         # added after the run started, e.g. --clip-early for runs started before it existed)
+        # (what a default means can change with the code: run r3a predates the stagnation problems, so its
+        # configuration, without a 'riemann' key, is reproduced from scratch by --round 3 --riemann 2; a resume needs
+        # no such argument, its pools come from pools.npz). 'out' is where the run is, whatever its spelling;
+        # init_from is compared as a real path.
         defaults = {a.dest: a.default for a in ap._actions}
-        diff = sorted(k for k in set(cfg) | set(old) if k != "resume" and json.dumps(cfg.get(k)) != json.dumps(old.get(k))
+
+        def same(k):
+            a, b = cfg.get(k), old.get(k)
+            if k == "init_from" and a and b:
+                return os.path.realpath(a) == os.path.realpath(b)
+            return json.dumps(a) == json.dumps(b)
+        # with --init-from the init_lw options are unused (null now; earlier configurations recorded their defaults)
+        unused = ("init_bias", "init_bias_s2", "init_gain") if args.init_from else ()
+        diff = sorted(k for k in set(cfg) | set(old) if k not in ("resume", "out") + unused and not same(k)
                       and not (k not in old and k in defaults and json.dumps(cfg[k]) == json.dumps(defaults[k])))
         if diff:
             raise SystemExit(f"--resume: the configuration differs from the run's in {diff}")
+        if resume.get("config") is not None and resume["config"] != json.dumps(old, sort_keys=True):
+            raise SystemExit("--resume: resume.pkl belongs to another run than config.json (a run restarted in this "
+                             "directory and interrupted before its first validation)")
+        if resume.get("code") is not None and resume["code"] != code_fingerprint():
+            print("warning: --resume with training code that differs from the run's (resume.pkl code fingerprint): "
+                  "the continuation is not bit for bit the uninterrupted run", file=sys.stderr, flush=True)
+            resume["code_changed"] = True
         with open(os.path.join(args.out, "log.jsonl")) as f:
             lines = f.read().splitlines(keepends=True)
         if lines and not lines[-1].endswith("\n"):   # a record cut off by the interruption (e.g. a full disk)
@@ -741,11 +808,17 @@ def main():
             r = json.loads(line)
             if r.get("event") not in ("it", "val", "best") or r["it"] <= resume["it"]:
                 keep.append(line)
-        with open(os.path.join(args.out, "log.jsonl"), "w") as f:
+        tmp = os.path.join(args.out, "log.jsonl.tmp")   # atomic: an interruption here leaves the old log intact
+        with open(tmp, "w") as f:
             f.writelines(keep)
+        os.replace(tmp, os.path.join(args.out, "log.jsonl"))
     else:
+        for stale in ("resume.pkl", "resume.pkl.tmp"):   # an earlier run's state must not be resumed under this one
+            if os.path.exists(os.path.join(args.out, stale)):
+                os.remove(os.path.join(args.out, stale))
         with open(os.path.join(args.out, "config.json"), "w") as f:
             json.dump(cfg, f, indent=1)
+    cfg_json = json.dumps(old if resume else cfg, sort_keys=True)   # the run's configuration, as in config.json
     log = open(os.path.join(args.out, "log.jsonl"), "a")
 
     def emit(rec):
@@ -763,7 +836,8 @@ def main():
             vals[b.name] = {k[len(b.name) + 5:]: z[k] for k in z.files if k.startswith("val_" + b.name + "_")}
             steps[b.name] = make_train_step(b, n_dev) if rnd == 1 else make_train_step2(b, n_dev, opts_net)
             fwds[b.name] = make_forward(b, opts_net, n_dev, rho_w)
-        emit(dict(event="resume", it=resume["it"], time=round(time.time() - t0, 1)))
+        emit(dict(event="resume", it=resume["it"], time=round(time.time() - t0, 1),
+                  **({"code_changed": True} if resume.get("code_changed") else {})))
     for i, b in enumerate(buckets if not resume else ()):
         pools[b.name], dropped = lw_baseline(b, make_pool(b, args.pool, 1000 * args.seed + 10 * i + 1, rnd,
                                                           args.periodic, args.riemann), n_dev,
@@ -786,16 +860,16 @@ def main():
                             **{f"{b}_{k}": v for b, p in pools.items() for k, v in p.items()},
                             **{f"val_{b}_{k}": v for b, p in vals.items() for k, v in p.items()})
 
-    params = T.as_params(netio.init_lw(seed=args.seed, out_bias=(args.init_bias, args.init_bias_s2),
-                                       out_gain=args.init_gain))
-    if args.init_from:
-        layers = [(np.array(W, dtype=np.float64), np.array(b, dtype=np.float64)) for W, b in netio.load(args.init_from)]
+    if init_layers is not None:
         if args.init_s2_corner:
-            layers[-1][0][:, 1] = 0.0
-            layers[-1][1][1] = 0.0
-        params = T.as_params(layers)
-    elif args.init_s2_corner:
-        ap.error("--init-s2-corner needs --init-from")
+            init_layers[-1][0][:, 1] = 0.0
+            init_layers[-1][1][1] = 0.0
+        params = T.as_params(init_layers)
+    elif args.init_from:
+        params = T.as_params(resume["params"])   # set again below with the rest of the state
+    else:
+        params = T.as_params(netio.init_lw(seed=args.seed, out_bias=(args.init_bias, args.init_bias_s2),
+                                           out_gain=args.init_gain))
     st = adam_init(params)
     rng = np.random.default_rng(12345 + args.seed)
     if resume:
@@ -874,7 +948,7 @@ def main():
                              pnorms={k: list(v) for k, v in pnorms.items()}, best=best,
                              sel_base=None if sel is None else np.asarray(sel_base).tolist(),
                              alt_base=None if alt is None else np.asarray(alt_base).tolist(),
-                             elapsed=time.time() - t0), f)
+                             elapsed=time.time() - t0, config=cfg_json, code=code_fp), f)
         os.replace(tmp, rs_path)
 
     if resume:

@@ -288,7 +288,8 @@ section 13; off by default).
         --out learned_dissipation/build/eval/r2n.json --md learned_dissipation/build/eval/r2n.md         # about 14 min
     XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned_dissipation/learned/train.py \
         --round 3 --out learned_dissipation/build/train/r3 --iters 1200 --sel-alt --save-ckpts   # about 50 min
-    python learned_dissipation/learned/train.py <the run's arguments> --resume    # after an interruption, bit for bit
+    XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned_dissipation/learned/train.py \
+        <the run's arguments> --resume   # after an interruption; bit for bit if the code is unchanged
     XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned_dissipation/learned/train.py \
         --round 3 --fct-relax 0.25 --out learned_dissipation/build/train/r3x --iters 1200 --sel-alt --save-ckpts
     python learned_dissipation/learned/evaluate.py <weights> --round 3 --fct-relax 0.25 --label R3X --extra-cfl 0.2,0.8 \

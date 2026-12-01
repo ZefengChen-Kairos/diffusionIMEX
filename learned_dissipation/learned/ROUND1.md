@@ -101,7 +101,7 @@ Commands (4 virtual CPU devices, `XLA_FLAGS=--xla_force_host_platform_device_cou
     python learned/train.py --round 1 --out build/train/r2 --iters 1500 --init-bias-s2 4 --baseline s2max
     python learned/evaluate.py learned/weights/round1/r1_it500.txt --round 1 --label R1 --out ... --md ...
 
-(`--round 1` was added in round 2, whose settings are now the default of `train.py`; `evaluate.py` requires it.)
+(`--round 1` was added in round 2; the default of `train.py` is now round 3. `evaluate.py` requires `--round 1`.)
 
 Training was stopped early, at 27% (R1) and 25% (R2) of the schedule, with the learning rate still at 85-88% of
 its peak. R1's validation loss was still falling slowly (0.75341 at it 450, 0.75297 at it 500). R2's fluctuated at
