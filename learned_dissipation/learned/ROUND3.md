@@ -7,9 +7,12 @@ Round 2 (`ROUND2.md`, section 6) left two weaknesses of the network:
 - **Strong shocks.** Round 1's R2 had learned to add dissipation behind them; round 2 did not, and lost 8 % on
   CollidingStreams.
 
-Round 3 finds the causes and changes the training. The operator and the C++ are those of round 2: round 3 changed
-only the training (`train.py --round 3`) and one training-only derivative in the twin (`Opts.clamp_grad`). The FCT
-bound relaxation at smooth extrema and noise estimates of the scores are still to do.
+Round 3 finds the causes and changes the training (sections 1-6). It also adds an optional relaxation of the FCT
+bounds at smooth extrema (section 7) and measures how much of the differences between runs is noise (section 4.1).
+- **Training changes.** `train.py --round 3`, and one training-only derivative in the twin (`Opts.clamp_grad`). On the
+  plain FCT bounds the operator and the C++ are those of round 2.
+- **The relaxation.** `fctrelax=<kappa>`, `SPEC.md` section 13: a change of the operator, off by default, so every
+  earlier result is unchanged.
 
 <!-- SUMMARY -->
 
@@ -109,9 +112,32 @@ iterations.
 | r2c (round 2) | - | it 300 | 0.9953 |
 | r3a | clamp_grad = pass, smooth modes (no stagnation problems); stopped at it 486 by a container restart | it 450 | 0.9907 |
 | r3 | clamp_grad = pass, smooth modes, stagnation problems | it 450 | 0.9881 |
-| r3w | as r3, warm start from R2 (level), s2 at the corner, `--clip-early` | <!-- R3W --> | |
+| r3w | as r3, warm start from R2 (level), s2 at the corner, `--clip-early`; unstable, stopped at it 234 | it 0 (the start) | 0.9931 |
 
-<!-- R3W-RUN -->
+**r3w loses R2's shock dissipation, then the level crosses the frontier unchecked.** The raw level `z0` of its
+checkpoints, from C++ last-step dumps (N = 400):
+
+| checkpoint | rptwoshocks, T = 0.8: largest `z0`, faces with `a > -0.99` | sod: median `z0` | smooth, cfl 0.4: median `z0`, faces with `a > -0.99` |
+|---|---|---|---|
+| it 0 (R2 converted) | +0.72, 11 | -8.86 | -8.74, 0 |
+| it 50 | -1.46, 0 | -6.13 | -4.57, 0 |
+| it 100 | -0.73, 6 | -1.97 | -0.94, 380 of 401 |
+| it 150 | -0.81, 4 | -1.15 | -1.07, 0 |
+
+- **Shock dissipation lost.** By iteration 50, R2's dissipation behind strong shocks is gone. The objective does not
+  reward it (section 1.3), and the stagnation problems are too few to keep it. On the disjoint set, the strong
+  collision goes from 0.921 of S2MAX at the start to 0.992.
+- **The level rises unchecked.** Below the frontier, `clamp_pass` passes only the gradients that would raise the level,
+  so nothing holds the smooth faces back until they cross.
+  - At iteration 98 they cross at once: `z0 = -0.94` on 95 % of the faces of smooth.
+  - The periodic training losses jump from about 0.9 to 2-6 times S2MAX's.
+  - The selection score reaches 1.57 at iteration 100, with the M = 0.05 entropy wave at 38 times S2MAX's error.
+- **Afterwards.** The level falls back just below the frontier (-1.03 to -1.07 at iteration 150), and the training
+  oscillates: selection 1.07-1.10 at iterations 150-200. I stopped the run at iteration 234. Its best checkpoint is
+  its starting point.
+- **When `clamp_pass` is safe.** It works when the level starts on the frontier (r3a, r3): there the faces sit at the
+  boundary, and the gradients from both sides act from the first step. Far below the frontier it is blind on one
+  side. A warm start would need the level moved to the frontier first, or a two-sided straight-through derivative.
 
 **The level stays on the frontier in r3a and r3, though its channel is live.** At r3a iterations 150 and 300 and
 at r3 iteration 450, the raw level is -1.00 on every face of every dump. No face has `a > -0.99`, and the mean level
@@ -181,7 +207,9 @@ The penalty on well-resolved waves shrinks by a quarter to a third but does not 
 pays for its dispersion coefficient: its effective `c` on smooth flow is 0.85-0.86 at cfl 0.4 (r2c: 0.89-0.90) and
 0.80-0.82 at cfl 0.95 (r2c: 0.82-0.85).
 
-<!-- R3W-EVAL -->
+### 4.1 How much of this is noise
+
+<!-- SEEDS -->
 
 ## 5. What the network does
 
@@ -216,13 +244,117 @@ A first warm-start run (`r3w_poisoned`) froze at iteration 3.
   `1 / (1e-6 ref)`, and `ref` is ~`p_eps` on floored cells. A network that adds dissipation behind strong shocks
   leads there; the round-2 networks did not.
 - **`--clip-early`.** Per-problem clipping from iteration 1 (the first cap from the batch's own median), global
-  clipping from iteration 2, and the clipped norms in the history. With it, r3w trains normally: gradient norms
-  20-34, never clipped globally in the first 50 iterations. The default stays off, so r2b-r3 reproduce; their norms
-  stayed below 9.
+  clipping from iteration 2, and the clipped norms in the history.
+  - With it, r3w trains past the explosion: gradient norms 20-34, never clipped globally in the first 50 iterations.
+    Its later instability is the other problem (section 3).
+  - The default stays off, so r2b-r3 reproduce; their norms stayed below 9.
 - **Open.** The feature derivative near the floor itself is not regularised. A gradient-only regularisation (like
   `fct_grad = 'reg'`) would remove the outliers at the source.
 
-## 7. Assessment and next steps
+## 7. FCT bounds relaxed at smooth extrema
+
+The FCT of section 5 of `SPEC.md` keeps the density of every cell within the extremes of its neighbourhood, so it
+clips smooth extrema. Round 3 adds an optional relaxation of those bounds (`fctrelax=<kappa>`, `SPEC.md`, section 13),
+off by default.
+
+### 7.1 What the clipping costs
+
+Ratio of L1(rho) with FCT off to with FCT on (C++, round-2 host):
+
+| | S2MAX | LW-FCT | LW+s2f0.85 |
+|---|---|---|---|
+| smooth (`2 + sin^4`), cfl 0.4, N = 100 / 200 / 400 | 0.909 / 0.842 / 0.796 | 1.051 / 0.892 / 0.805 | 0.895 / 0.874 / 0.899 |
+| smooth, cfl 0.95, N = 100 / 200 / 400 | 0.999 / 1.000 / 0.993 | 0.995 / 0.946 / 0.908 | 0.999 / 1.000 / 1.000 |
+| entropy wave k = 1 (amplitude 1e-3), cfl 0.5, N = 50 / 100 / 200 | 0.995 / 0.999 / 1.000 | 0.810 / 0.713 / 0.650 | 0.996 / 1.001 / 1.000 |
+
+- **Where.** On smooth at N = 400, cfl 0.4, with S2MAX, the cost sits at the maximum (x = 0.5). The 60 cells around it
+  carry 1.44e-4 of the L1 error with FCT and 6.0e-5 without, and the peak is 2.99849 against 2.99947 without FCT
+  (exact 2.99988): terracing.
+- **Not the resolution penalty.** On the entropy wave of the resolution study, the FCT limits 1 % of the faces of S2MAX
+  and costs nothing measurable. The network's loss there (section 4) is its dispersion coefficient, not clipping.
+
+### 7.2 The relaxation, and a first version that failed
+
+The relaxation raises the upper bound of a cell next to a local maximum of `rho^n` by `kappa |c|`. Here `c` is the
+minmod of the three second differences around the cell (the lower bound next to a minimum likewise). `kappa >= 1/8`
+covers the exact translation of a parabola.
+
+- **The first version failed.** It had no further condition and made the Riemann problems worse overall, for every
+  `kappa` in {0.125, 0.25, 0.5, 1} and every dose:
+  - Lax 12-41 % worse, Toro5 17-77 %;
+  - Toro3 with LW-FCT at `kappa = 0.5`: 8.7 times the error.
+  
+  A few (problem, dose, `kappa`) combinations gained slightly, e.g. TwoRare by up to 0.6 %.
+- **The cause.** The cells it relaxed there are the dispersive wiggles behind shocks. Their curvature has one sign
+  over three cells, but it varies strongly from cell to cell. On the plain runs of Lax and Toro3 (LW-FCT, N = 400) the
+  median ratio `min |d| / max |d|` of those cells is 0.20 and 0.11, and 2 % reach 0.75. A relaxation proportional to
+  their curvature lets them grow step by step.
+- **The fix.** The relaxation now also needs `min |d| >= sigma max |d|` over the three second differences, with
+  `sigma = 1/2`. This is a smooth-extremum test like MOOD's `u2` detection (curvatures of one sign and of comparable
+  size).
+  - **Resolution covered.** The cell averages of a cosine with `m` cells per wavelength pass it at the maximum for
+    `m >= 9` wherever the maximum sits (`m >= 6` if it sits at a cell centre); 2-5-cell wiggles fail.
+  - **Neighbour cells.** When the maximum crosses a face, the cell that has to rise is often the neighbour. With
+    `kappa = 1/4` every rise is covered from `m = 12` on; at `m = 9-11`, 5-42 % are still clipped, by at most 0.11
+    `|d|` (`SPEC.md`, section 13).
+- **Transmissive boundaries.** A first version also relaxed the cells within two cells of a transmissive boundary. The
+  clamped extension makes a monotone profile look like an extremum there; RP0 with S2MAX changed by up to 4.6e-5 (found
+  in review). Those cells are now excluded. All numbers below are for the corrected version.
+
+### 7.3 Suite sweep of kappa and sigma
+
+Geometric mean over the 21 suite cases of L1(rho) relaxed / plain, the same method on both sides (C++). R3 is r3 it 450,
+trained on the plain bounds.
+
+| method | kappa 0.125, sigma 1/2 | 0.25, 1/2 | 0.5, 1/2 | 0.25, 3/4 | 0.5, 3/4 |
+|---|---|---|---|---|---|
+| LW-FCT | 0.979 | 0.981 | 0.981 | 0.979 | 0.979 |
+| S2MAX | 0.973 | 0.971 | 0.971 | 0.976 | 0.976 |
+| LW+s2f0.85 | 0.978 | 0.976 | 0.976 | 0.983 | 0.983 |
+| R3 | 0.997 | 0.989 | 0.989 | 0.996 | 0.996 |
+
+- **S2MAX at `kappa = 0.25`, `sigma = 1/2`, by group:** smooth 0.920, contacts 1.000, Riemann 0.991, pulses and blast
+  0.990. On smooth at cfl 0.4 it is 0.912 / 0.844 / 0.796 at N = 100 / 200 / 400: the whole gain of switching FCT off
+  (7.1).
+- **Robust in `kappa`.** For S2MAX, LW-FCT and the control, the smooth cases do not depend on `kappa` from 0.125 to
+  0.5: the relaxed bounds no longer bind at the smooth extrema.
+- **Overshoot.** The largest increase of the suite's overshoot measure is 0.0005 of the density range for S2MAX and
+  the control. For LW-FCT it is 0.009, on the near-vacuum TwoRare, whose undershoot is 0.187 already.
+  - Per step the limited density may go past the plain bounds. Check 10 of `verify_prototype.py` finds up to 3 % of
+    `max(1, rho^max)` over its 16 cases (most on the Riemann problems), and the final states stay as above.
+  - On piecewise-constant states the curvature is round-off; it can still pass the conditions. On RP0 with S2MAX this
+    changes the final density by 1.5e-7 relative.
+- **The network trained on the plain bounds** gains on the Riemann problems (0.963) and the blast (0.946), but loses
+  on smooth flow at cfl 0.4 (1.02-1.11). Its blast density overshoots by 3.7 % of the range, against 0 on the plain
+  bounds. It relied on the clipping, so it has to be retrained on the relaxed host (section 7.5).
+- **The choice.** `kappa = 0.25` (twice the parabola's need), `sigma = 1/2`.
+
+### 7.4 The relaxed host in C++
+
+The suite and the sweeps, every method of the operator with `fctrelax=0.25` (`evaluate.py --round 3 --fct-relax
+0.25`), R3 = r3 it 450 as trained on the plain bounds. Geometric means of L1(rho):
+
+| | suite (21) | sweeps (50) |
+|---|---|---|
+| LW-FCT, relaxed / plain | 0.981 | 1.001 |
+| EV-FCT, relaxed / plain | 0.979 | - |
+| S2MAX, relaxed / plain | 0.971 | 0.988 |
+| LW+s2f0.85, relaxed / plain | 0.976 | 0.985 |
+| R3, relaxed / plain | 0.989 | 0.975 |
+| R3 vs S2MAX, both relaxed (both plain) | 0.936 (0.919) | 0.941 (0.953) |
+| R3 vs LW+s2f0.85, both relaxed (both plain) | 0.963 (0.950) | |
+| S2MAX vs MEC, relaxed (plain) | 0.678 (0.698) | |
+
+- **The constant controls gain.** S2MAX gains on smooth flow (0.920), on Toro3 and Toro4 (0.964 each) and on the
+  blast (0.981), and gains or loses nothing measurable on the other cases.
+- **The network gains less on the suite and more in the sweeps.** Its smooth cases at cfl 0.4 get worse (N = 100,
+  200, 400: 1.108, 1.079, 1.024 of its plain-bound error). Toro3 and Toro4 get better (0.851, 0.849).
+- **On the relaxed host it now loses to S2MAX on smooth flow:** 1.024 by group, 1.191 at N = 400, cfl 0.4. It still
+  wins on the contacts (0.794) and the Riemann problems (0.925, from 0.952).
+
+<!-- RELAX-R3X -->
+
+## 8. Assessment and next steps
 
 <!-- ASSESSMENT -->
 

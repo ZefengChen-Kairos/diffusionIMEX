@@ -57,6 +57,7 @@ up to 7e-4 nu (1 - nu) of extra dissipation.  Outputs in <out>: config.json, log
 import argparse
 import dataclasses
 import json
+import math
 import os
 import pickle
 import sys
@@ -691,6 +692,10 @@ def main():
         ap.error("--baseline front085 needs --round 2")
     if rnd == 1 and args.fct_relax != 0.0:
         ap.error("--fct-relax applies to rounds 2 and 3")
+    if not (args.fct_relax >= 0.0 and math.isfinite(args.fct_relax)) or not (0.0 <= args.fct_ratio <= 1.0):
+        ap.error("--fct-relax must be finite and >= 0, --fct-ratio in [0, 1]")
+    if args.fct_relax == 0.0 and args.fct_ratio != 0.5:
+        ap.error("--fct-ratio needs --fct-relax")
     relax = dict(fct_relax=args.fct_relax, fct_relax_ratio=args.fct_ratio) if args.fct_relax != 0.0 else {}
 
     def host(o):   # the run's host: the round-2 host, with the relaxed FCT bounds if asked (SPEC section 13)
@@ -720,15 +725,22 @@ def main():
             resume = pickle.load(f)
         with open(os.path.join(args.out, "config.json")) as f:
             old = json.load(f)
-        diff = sorted(k for k in set(cfg) | set(old) if k != "resume" and json.dumps(cfg.get(k)) != json.dumps(old.get(k)))
+        # a key the run's configuration lacks is no difference where the new value is the option's default (an option
+        # added after the run started, e.g. --clip-early for runs started before it existed)
+        defaults = {a.dest: a.default for a in ap._actions}
+        diff = sorted(k for k in set(cfg) | set(old) if k != "resume" and json.dumps(cfg.get(k)) != json.dumps(old.get(k))
+                      and not (k not in old and k in defaults and json.dumps(cfg[k]) == json.dumps(defaults[k])))
         if diff:
             raise SystemExit(f"--resume: the configuration differs from the run's in {diff}")
-        keep = []
         with open(os.path.join(args.out, "log.jsonl")) as f:
-            for line in f:
-                r = json.loads(line)
-                if r.get("event") not in ("it", "val", "best") or r["it"] <= resume["it"]:
-                    keep.append(line)
+            lines = f.read().splitlines(keepends=True)
+        if lines and not lines[-1].endswith("\n"):   # a record cut off by the interruption (e.g. a full disk)
+            lines.pop()
+        keep = []
+        for line in lines:
+            r = json.loads(line)
+            if r.get("event") not in ("it", "val", "best") or r["it"] <= resume["it"]:
+                keep.append(line)
         with open(os.path.join(args.out, "log.jsonl"), "w") as f:
             f.writelines(keep)
     else:

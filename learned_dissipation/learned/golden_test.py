@@ -1,12 +1,13 @@
-"""Golden test of the learned dose (learned/SPEC.md, sections 10, 11 and 12): the C++ operator against the JAX twin.
+"""Golden test of the learned dose (learned/SPEC.md, sections 10-13): the C++ operator against the JAX twin.
 
     python learned_dissipation/learned/golden_test.py               # everything (24 min with --workers 2 on 4 cores,
                                                                     # 2 of them busy with a training run)
     python learned_dissipation/learned/golden_test.py --skip bench,grad --only sod,blast
         --only <s,...>   run only the cases whose label contains one of the substrings (the LeBlanc check of part 7:
-                         label 'leblanc cfl=0.9 N=400 host pos'; part 8: e.g. 'map2', 's2f=', 'netcorner')
-        --skip <part,..> skip parts: cases, upstream, pos (part 7, LeBlanc included), map2 (part 8), fourier, matrix,
-                         grad (part 5 with 5b, the clamp_grad check), bench
+                         label 'leblanc cfl=0.9 N=400 host pos'; part 8: e.g. 'map2', 's2f=', 'netcorner'; part 9:
+                         'fctrelax')
+        --skip <part,..> skip parts: cases, upstream, pos (part 7, LeBlanc included), map2 (part 8), relax (part 9),
+                         fourier, matrix, grad (part 5 with 5b, the clamp_grad check), bench
         --json <file>    where to write every number (default build/golden/golden_results.json)
         --workers <n>    parallel C++ runs (default 3)
 
@@ -181,6 +182,20 @@ status 0 iff every check passes.
       of s_of_level(-1) = smax - (smax - lam smax^2)): final rho, u, p within max(1e-9, 10 spread) of S2MAX's (spread:
       the larger of the two cases' spreads, extended where computed), equal step counts where that is 1e-9; the
       largest differences are reported.
+9. FCT bounds relaxed at smooth extrema, round 3 (SPEC section 13). fctrelax=0.25 (sigma 1/2) with lw, S2MAX and the
+   random net1 under map2, round-2 host, N = 200, the GMRES settings of part 2: smooth at cfl 0.4 and 0.95, sod, lax,
+   toro3 and the periodic rp of part 7. Every check of parts 2 and 7, and:
+   a. kappa = 1e-300: the relaxation selects cells (relax_cells > 0) but moves no bound, so the C++ output file equals
+      the plain run's bit for bit (the relaxation changes nothing but the bounds);
+   b. on smooth with lw and S2MAX the relaxation reaches the limiter: the final density differs from the plain run's by
+      more than 1e-6 (for net1 it need not);
+   c. the refused keys (negative, non-finite or malformed kappa, kappa > 0 with fct=0, sigma outside [0, 1]): the C++
+      exits with status 2 and twin.parse_keys raises ValueError;
+   three more cases with other kappa and sigma, where kappa |c| binds: smooth cfl 0.4 S2MAX (kappa 0.05, sigma 0.75),
+   toro3 lw (0.05, 0.3), the periodic rp with net1 (1, 0.6);
+   reported: relax_cells, relax_excess and the change of the final density against the plain run.
+   Part 5 has a gradient problem with the relaxation ('smooth map2 fctrelax': smooth at cfl 0.4, map2, output biases
+   (-0.5, 0.3), kappa = 0.05, where the relaxed bound binds).
 """
 import argparse
 import concurrent.futures as cf
@@ -465,14 +480,20 @@ def map2_list(nets):
 
 
 # SPEC section 13, golden test (part 9): the FCT bounds relaxed at smooth extrema, fctrelax=0.25 (sigma: the default
-# 0.5), round-2 host FIX2, N = 200, the tests' default T; (label name, test, test keys, cfl, relaxation expected): on
-# smooth flow the relaxation must act (relax_cells > 0); wherever it never acts the run must equal the run with the
-# plain bounds bit for bit
+# 0.5), round-2 host FIX2, N = 200, the tests' default T; (label name, test, test keys, cfl, smooth): on smooth flow the
+# relaxation must change the result of lw and S2MAX (it reaches the limiter there; for the random net1 it need not);
+# with kappa = 1e-300 the relaxation runs on every cell it selects but moves no bound, so the run must equal the run
+# with the plain bounds bit for bit
 RELAX_TESTS = (("smooth", "smooth", (), 0.4, True), ("smooth", "smooth", (), 0.95, True),
                ("sod", "sod", (), None, False), ("lax", "lax", (), None, False), ("toro3", "toro3", (), None, False),
                ("rp periodic", "rp", RP_PERIODIC, None, False))
 RELAX_DOSES = (["dose=lw"], None), (S2MAX, None), (["dose=net", "map2=1"], 1)
 RELAX_KEYS = ["fctrelax=0.25"]
+# other kappa and sigma, where kappa |c| binds (with kappa = 0.25 the relaxed bound binds in 3 of the 18 cases above):
+# (label name, test, test keys, cfl, smooth, dose, network, keys)
+RELAX_MORE = (("smooth", "smooth", (), 0.4, True, S2MAX, None, ["fctrelax=0.05", "fctratio=0.75"]),
+              ("toro3", "toro3", (), None, False, ["dose=lw"], None, ["fctrelax=0.05", "fctratio=0.3"]),
+              ("rp periodic", "rp", RP_PERIODIC, None, False, ["dose=net", "map2=1"], 1, ["fctrelax=1", "fctratio=0.6"]))
 
 
 def relax_list(nets):
@@ -481,35 +502,72 @@ def relax_list(nets):
         for dose, net in RELAX_DOSES:
             c = make_case(test, 200, dose + RELAX_KEYS, True, cfl=cfl, net=net, nets=nets, extra=extra, name=name,
                           pos="fix2")
-            c.update(relax=True, relax_expect_active=active)
+            c.update(relax=True, relax_expect_active=active and net is None)
             cases.append(c)
+    for name, test, extra, cfl, active, dose, net, keys in RELAX_MORE:
+        c = make_case(test, 200, dose + keys, True, cfl=cfl, net=net, nets=nets, extra=extra, name=name, pos="fix2")
+        c.update(relax=True, relax_expect_active=active and net is None)
+        cases.append(c)
     return cases
 
 
+# the refused relaxation keys (SPEC section 13): main_ldo1d exits with status 2 and twin.parse_keys raises ValueError
+RELAX_REFUSED = (["fctrelax=-0.1"], ["fctrelax=inf"], ["fctrelax=nan"], ["fctrelax=0.25x"], ["fctrelax=0.25", "fct=0"],
+                 ["fctrelax=0.25", "fctratio=1.5"], ["fctrelax=0.25", "fctratio=-0.5"], ["fctratio=nan"], ["fctratio=2"])
+
+
+def relax_refusals():
+    """Part 9c: every key set of RELAX_REFUSED is refused by both implementations; without its relaxation keys the
+    same run is accepted by both."""
+    rows, ok = [], True
+    for keys in RELAX_REFUSED:
+        base = ["dose=lw"] + FIX2
+        r = subprocess.run([BIN, "sod", "50", "ldo", *base, *keys, f"out={os.path.join(OUT, 'refused.bin')}"],
+                           capture_output=True, text=True)
+        try:
+            T.parse_keys(base + keys)
+            twin_refused = False
+        except ValueError:
+            twin_refused = True
+        r0 = subprocess.run([BIN, "sod", "50", "ldo", *base, f"out={os.path.join(OUT, 'refused.bin')}"],
+                            capture_output=True, text=True)
+        good = r.returncode == 2 and twin_refused and r0.returncode == 0
+        ok &= good
+        rows.append(dict(keys=" ".join(keys), cpp=r.returncode, twin_refused=twin_refused, passed=good))
+    T.parse_keys(["dose=lw"] + FIX2 + ["fctrelax=0.25", "fctratio=0.75"])   # accepted
+    print("\n== 9c. refused relaxation keys (C++ exit 2, twin ValueError): " + ", ".join(
+        f"[{r['keys']}] {r['cpp']}/{'ValueError' if r['twin_refused'] else 'ACCEPTED'}" for r in rows)
+        + f": {'PASS' if ok else 'FAIL'}", flush=True)
+    return dict(rows=rows, passed=bool(ok))
+
+
 def relax_checks(c, cpp):
-    """Part 9 (SPEC section 13): (a) where no bound was relaxed in the whole run (relax_cells = 0), the run equals the
-    run with the plain bounds bit for bit (final state, steps, header); (b) on smooth flow the relaxation acts."""
-    base, r0 = cpp["base"], cpp["relax0"]
-    rc = int(base["relax"]["relax_cells"])
-    same = bool(base["steps"] == r0["steps"] and all(np.array_equal(base[f], r0[f]) for f in FIELDS)
-                and base["bytes"] == r0["bytes"])
-    res = dict(relax_cells=rc, relax_excess=float(base["relax"]["relax_excess"]), same_as_plain=same,
-               max_drho_vs_plain=float(np.max(np.abs(base["rho"] - r0["rho"]))),
+    """Part 9 (SPEC section 13): (a) with kappa = 1e-300 the relaxation selects cells (relax_cells > 0) but moves no
+    bound by more than round-off of the bound itself (kappa |c| < 1e-290), so the output file must be the plain run's bit
+    for bit: the relaxation changes nothing but the bounds; (b) on smooth flow with lw and S2MAX it reaches the limiter:
+    the final density differs from the plain run's by more than 1e-6."""
+    base, r0, rt = cpp["base"], cpp["relax0"], cpp["relaxtiny"]
+    rc, rct = int(base["relax"]["relax_cells"]), int(rt["relax"]["relax_cells"])
+    same_tiny = bool(rt["steps"] == r0["steps"] and rt["bytes"] == r0["bytes"])
+    dmax = float(np.max(np.abs(base["rho"] - r0["rho"])))
+    res = dict(relax_cells=rc, relax_excess=float(base["relax"]["relax_excess"]), relax_cells_tiny=rct,
+               tiny_same_as_plain=same_tiny, same_as_plain=bool(base["bytes"] == r0["bytes"]), max_drho_vs_plain=dmax,
                l1_rho_change=float(np.mean(np.abs(base["rho"] - r0["rho"]))))
-    ok = dict(relax_off=(rc > 0) or same, relax_active=(rc > 0) or not c["relax_expect_active"])
+    ok = dict(relax_tiny=same_tiny and rct > 0, relax_active=(dmax > 1e-6) or not c["relax_expect_active"])
     return res, ok
 
 
 def print_relax_table(rows):
     print("\n  relaxation (C++): cells with a relaxed bound (summed over steps), the largest excess over the plain "
           "bounds (relative), and the change of the final density against the run with the plain bounds")
-    print(f"  {'case':52s} {'cells':>7s} {'excess':>9s} {'max|drho|':>10s} {'same':>5s}")
+    print(f"  {'case':52s} {'cells':>7s} {'excess':>9s} {'max|drho|':>10s} {'same':>5s} {'kappa 1e-300: cells, same':>26s}")
     for r in rows:
         x = r.get("relax")
         if x is None:
             continue
         print(f"  {r['label']:52s} {x['relax_cells']:7d} {x['relax_excess']:9.1e} {x['max_drho_vs_plain']:10.1e} "
-              f"{'yes' if x['same_as_plain'] else 'no':>5s}")
+              f"{'yes' if x['same_as_plain'] else 'no':>5s} {x['relax_cells_tiny']:19d}, "
+              f"{'yes' if x['tiny_same_as_plain'] else 'NO':>3s}")
 
 
 PERTURBED = ("ulp1", "ulp2", "gtol10")
@@ -535,8 +593,10 @@ def cpp_jobs(c, S_setup_cfl):
         jobs.append(("pos0", round1_keys(c["keys"]), False))
     if c.get("paper_report"):
         jobs.append(("paper", [k for k in c["phys"] if k != "prelax=1"], False))
-    if c.get("relax"):   # SPEC section 13: the same run with the plain bounds
-        jobs.append(("relax0", [k for k in c["keys"] if not k.startswith(("fctrelax=", "fctratio="))], False))
+    if c.get("relax"):   # SPEC section 13: the same run with the plain bounds, and with kappa = 1e-300
+        plain = [k for k in c["keys"] if not k.startswith(("fctrelax=", "fctratio="))]
+        jobs.append(("relax0", plain, False))
+        jobs.append(("relaxtiny", plain + ["fctrelax=1e-300"], False))
     return jobs
 
 
@@ -1511,9 +1571,10 @@ GRAD_PROBLEMS = (("sod", "sod", {}, "HOST_FIX", 30, "rho", {}, GRAD_NET),
                  ("rp asym prelax=0", "rp", GRAD_RP, "HOST_FIX2_PAPER", None, "rho,p,q", {}, GRAD_NET),
                  ("rp asym map2", "rp", GRAD_RP, "HOST_FIX2", None, "rho,p,q", MAP2_OPTS, GRAD_NET_FLOOR),
                  ("sod map2", "sod", {}, "HOST_FIX2", 30, "rho", MAP2_OPTS, GRAD_NET_BEYOND),
-                 # SPEC section 13: the relaxed FCT bounds (smooth at cfl 0.4, where the plain bounds clip the maximum)
+                 # SPEC section 13: the relaxed FCT bounds (smooth at cfl 0.4, where the plain bounds clip the maximum),
+                 # kappa = 0.05: the relaxed bound binds (the loss changes with kappa up to 0.1; at 0.25 it would not)
                  ("smooth map2 fctrelax", "smooth", {"cfl": 0.4}, "HOST_FIX2", 30, "rho",
-                  dict(MAP2_OPTS, fct_relax=0.25), GRAD_NET_BEYOND))
+                  dict(MAP2_OPTS, fct_relax=0.05), GRAD_NET_BEYOND))
 
 
 def rollout_dumps(params, S0, su, opts, dts):
@@ -1979,9 +2040,11 @@ def main():
         ok &= all(r["passed"] for r in rows) and eq["passed"]
     if relaxs:
         res["relax"] = run_cases(relaxs, "9. FCT bounds relaxed at smooth extrema (SPEC section 13): fctrelax=0.25, "
-                                         "lw, S2MAX (lw s2=0.75) and the random net1 with map2=1; round-2 host",
-                                 args.workers)
+                                         "lw, S2MAX (lw s2=0.75) and the random net1 with map2=1, and three cases with "
+                                         "other kappa and sigma; round-2 host", args.workers)
         ok &= all(r["passed"] for r in res["relax"])
+        res["relax_refusals"] = relax_refusals()
+        ok &= res["relax_refusals"]["passed"]
     if "fourier" not in skip:
         res["fourier"] = fourier_test(args.workers)
         ok &= res["fourier"]["passed"]

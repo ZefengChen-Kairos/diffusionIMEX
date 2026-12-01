@@ -831,6 +831,7 @@ every index below):
           max(d_{i-1}, d_i, d_{i+1})  if all three < 0                     (minmod: the curvature has one sign over
           0                           otherwise                            the five cells i-2..i+2)
     c_i = 0  if |c_i| < sigma max(|d_{i-1}|, |d_i|, |d_{i+1}|)             (smooth curvature only; default sigma = 1/2)
+    c_i = 0  if the boundary is transmissive and i < 2 or i > N - 3        (the stencil i-2..i+2 inside the domain)
     max_j = rho_j >= rho_{j-1} and rho_j >= rho_{j+1},   min_j = rho_j <= rho_{j-1} and rho_j <= rho_{j+1}
     rho_i^max = rho_i^max - kappa c_i   if c_i < 0 and (max_{i-1} or max_i or max_{i+1})
     rho_i^min = rho_i^min - kappa c_i   if c_i > 0 and (min_{i-1} or min_i or min_{i+1})     (before the RHO_MIN floor)
@@ -840,12 +841,23 @@ and the FCT of section 5 runs with these bounds (the ratios `Q^+- / P^+-`, the f
 
 - **Why the conditions.** Without the ratio test (sigma = 0), the relaxation acted on the dispersive wiggles behind
   shocks: their curvature has one sign over three cells, and a relaxation proportional to it lets them grow step by
-  step. Lax got 13-41 % worse with every dose, Toro3 with LW-FCT up to 8.7 times. The ratio test is MOOD's `u2` test
-  (Diot, Clain and Loubere 2012): a cosine with `m` cells per wavelength has `|d_{i+-1}| / |d_i| = cos(2 pi / m)` at its
-  extremum, so sigma = 1/2 keeps extrema resolved by about 6 cells or more and rejects the 2-5-cell wiggles; on Lax and
-  Toro3 (LW-FCT, N = 400) the median ratio of the cells the unrelaxed conditions would relax is 0.09-0.11.
+  step. Lax got 12-41 % worse with every dose and kappa in {1/8, 1/4, 1/2, 1}, Toro3 with LW-FCT up to 8.7 times.
+  The ratio test is a smooth-extremum test like MOOD's `u2` detection (Diot, Clain and Loubere 2012): curvatures of
+  one sign and of comparable size (sigma = 1/2 is this operator's choice).
+  - For the cell averages of a cosine with `m` cells per wavelength, the test passes at the cell of the maximum for
+    `m >= 6` when the maximum sits at the cell's centre (ratio `cos(2 pi / m)`), and for `m >= 9` wherever it sits (on
+    a face: 0.53 at `m = 9`, 0.41 at `m = 8`). It fails for `m <= 5`, the 2-5-cell wiggles.
+  - When the maximum crosses a face, the cell that has to rise is often the neighbour, whose ratio is lower. Translated
+    exactly by `nu` (100 phases x 49 values of `nu`), every rise above the plain bound is covered for `m >= 12`. At
+    `m = 11, 10, 9` respectively 5 %, 19 % and 42 % of them are not, with shortfalls of at most 0.013, 0.05 and 0.11
+    `|d|`.
+  - On Lax and Toro3 (LW-FCT, N = 400) the cells that meet the other conditions have median ratios 0.20 and 0.11 on the
+    plain runs, and 2 % of them reach 0.75. On Lax without the ratio test the median is 0.30 and 5-7 % reach 0.75.
 - **Only next to an extremum.** In monotone regions the plain bounds do not bind; the extremum condition keeps the
   relaxation away from the feet and tops of smeared jumps, where the curvature has one sign over a few cells.
+- **Not at a transmissive boundary.** The clamped extension repeats the boundary value, so a monotone profile looks
+  like an extremum at the boundary cell and `d_0 = rho_1 - rho_0` is a first difference. Without the last condition
+  the relaxation acted there (RP0 with S2MAX: final density changed by up to 4.6e-5; found in review).
 - **The amount.** `kappa |c|` with `kappa >= 1/8` covers the exact translation of a parabola for every `nu`
   (`|c| = |d|` for a parabola). Nothing else bounds the excess; there is no relative cap.
 
@@ -861,7 +873,9 @@ and the FCT of section 5 runs with these bounds (the ratios `Q^+- / P^+-`, the f
 
 With `kappa > 0` `main_ldo1d` prints `fct relaxation: kappa=.. relax_cells=.. relax_excess=..`: the cells whose bound
 was relaxed, summed over steps, and the largest excess of the limited density over the plain bounds, relative to
-`max(1, |rho^max|)`, over all cells and steps.
+`max(1, |rho^max|)`, over all cells and steps. `relax_cells` counts every relaxed bound, whether or not it binds: also
+in the startup steps (no anti-diffusive flux), at round-off-level curvature, and a lower bound floored back to
+`RHO_MIN`.
 
 ### Twin
 
@@ -877,6 +891,14 @@ ratios, so with `fct_grad = 'reg'` the pad `fct_grad_delta * mx` uses the relaxe
 ### Tests
 
 - **Golden test (part 9).** `fctrelax=0.25` (sigma 1/2) with LW-FCT, S2MAX and the random network `net1` under map2,
-  round-2 host, N = 200: smooth at cfl 0.4 and 0.95, sod, lax, toro3 and the periodic rp of part 7. Teacher forcing
-  against the C++ as in part 2; on smooth flow the relaxation must act; wherever no bound is relaxed in the whole run,
-  the run must equal the run with the plain bounds bit for bit.
+  round-2 host, N = 200: smooth at cfl 0.4 and 0.95, sod, lax, toro3 and the periodic rp of part 7.
+  - Teacher forcing against the C++ as in part 2.
+  - On smooth flow with LW-FCT and S2MAX the relaxation must change the final density (by more than 1e-6).
+  - With `kappa = 1e-300` cells are selected but no bound moves, so the output file must be the plain run's bit for bit.
+  - Part 5 has a gradient problem with the relaxation (smooth at cfl 0.4, map2).
+- **verify_prototype (check 10).** On the suite cases of check 9, smooth N = 200, colliding and blast, with LW-FCT,
+  S2MAX and a random map2 network:
+  - the relaxed FCT bounds, the band, the joint set, the domain, finite states, conservation on the periodic tests;
+  - S2MAX's gain on smooth at cfl 0.4 (L1 at most 0.95 of the plain run's);
+  - `fctrelax=0` and `kappa = 1e-300` writing the plain run's output file;
+  - the refusals.

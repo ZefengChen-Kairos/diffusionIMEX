@@ -80,9 +80,10 @@
    host): on the suite cases of check 9 (10 Riemann problems N = 400, smooth N = 100 at cfl 0.4, 0.95 and 1) and the
    periodic smooth, colliding and blast tests, with LW-FCT, S2MAX and a random map2 network: the relaxed FCT bounds
    (header slot 16), the band and the joint set, the validated domain, finite states, and conservation on the
-   periodic tests; the relaxation acts on smooth (relax_cells > 0) and gains there (S2MAX, cfl 0.4: L1 at most 0.95 of
-   the plain bounds' run); fctrelax=0 writes the same output file as no key; a run in which no bound is relaxed equals
-   the run with the plain bounds bit for bit; the refused configurations exit with status 2.
+   periodic tests; the relaxation changes the result on smooth (LW-FCT and S2MAX: final density more than 1e-6 from the
+   plain run's) and gains there (S2MAX, cfl 0.4: L1 at most 0.95 of the plain bounds' run); fctrelax=0 writes the same output file as no key; with kappa = 1e-300 (cells selected, no
+   bound moved) the output file is the plain run's bit for bit (sod, lax, smooth, blast; each dose); the refused
+   configurations exit with status 2.
 """
 import json
 import os
@@ -484,11 +485,9 @@ def check_relax(check, nets):
             if test in periodic:   # mass, momentum, energy at t = 0 and t = T (header slots 5-10)
                 rel = np.abs(h[8:11] - h[5:8]) / np.maximum(np.abs(h[5:8]), 1.0)
                 good &= bool(rel.max() < 1e-12)
-            if test == "smooth":
-                good &= d["relax"]["relax_cells"] > 0
-            if d["relax"]["relax_cells"] == 0:   # nothing relaxed: the run with the plain bounds, bit for bit
+            if test == "smooth" and label in ("LW-FCT", "S2MAX"):   # the relaxation reaches the limiter there
                 d0 = run_pos(test, N, dose + S.FIX2 + extra, "v10_0")
-                good &= d0["bytes"] == d["bytes"]
+                good &= float(np.max(np.abs(d["rho"] - d0["rho"]))) > 1e-6
             if not good:
                 fails.append(name)
             rows.append((name, h[16], d["relax"]["relax_cells"] if d["relax"] else -1,
@@ -509,6 +508,17 @@ def check_relax(check, nets):
         good &= e[1] <= 0.95 * e[0]
     check("FCT relaxation: S2MAX smooth cfl 0.4, L1(relaxed) / L1(plain) <= 0.95 (N = 100, 200, 400)", good,
           " ".join(f"{g:.3f}" for g in gains))
+    # kappa = 1e-300: the relaxation selects cells but moves no bound (kappa |c| far below the bounds' round-off), so the
+    # output file must be the plain run's bit for bit: the relaxation changes nothing but the bounds
+    res, good = [], True
+    for label, dose in doses:
+        for test, N, extra in (("sod", 200, []), ("lax", 200, []), ("smooth", 100, ["cfl=0.4"]), ("blast", 200, [])):
+            dt = run_relax(test, N, dose + S.FIX2 + extra + ["fctrelax=1e-300"], "v10t")
+            d0 = run_pos(test, N, dose + S.FIX2 + extra, "v10p")
+            ok_ = dt["bytes"] == d0["bytes"] and dt["relax"]["relax_cells"] > 0
+            good &= ok_
+            res.append(f"{label} {test}: {int(dt['relax']['relax_cells'])} cells {'same' if ok_ else 'DIFFERENT'}")
+    check("FCT relaxation: kappa = 1e-300 relaxes cells and writes the plain run's output file", good, "; ".join(res))
     # fctrelax=0 is the plain run (same output file as without the key)
     same = all(run_pos(t, N, ["dose=lw", "s2=0.75"] + S.FIX2 + e + ["fctrelax=0"], "v10z")["bytes"]
                == run_pos(t, N, ["dose=lw", "s2=0.75"] + S.FIX2 + e, "v10y")["bytes"]

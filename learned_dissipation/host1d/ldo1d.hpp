@@ -97,7 +97,7 @@ struct Params {
     double fct_relax = 0.0;               // kappa: relax the density bounds by kappa |minmod of 3 second differences|
                                           // near a local extremum of rho^n (0: off, every result unchanged)
     double fct_relax_ratio = 0.5;         // sigma: only where min |d| >= sigma max |d| over the 3 second differences
-                                          // (the curvature is smooth there; MOOD's u2 test uses 1/2)
+                                          // (curvatures of one sign and comparable size, like MOOD's u2 detection)
 };
 
 // Round-2 output mapping (learned/SPEC.md, section 12): s2 in [kS2Lo, kS2CapFactor (1 - x0^2)]. The cap lies below the
@@ -648,6 +648,9 @@ inline void advective_flux(const State& S, const Params& P, double dt, Ctx& cx,
                 else if (dm < 0.0 && d0 < 0.0 && dp < 0.0) c = std::max({dm, d0, dp});
                 // smooth curvature only: the smallest |d| at least sigma times the largest
                 if (std::fabs(c) < P.fct_relax_ratio * std::max({std::fabs(dm), std::fabs(d0), std::fabs(dp)})) c = 0.0;
+                // transmissive: not where the stencil i-2..i+2 reaches past the boundary (the clamped extension makes
+                // a monotone profile look like an extremum there, and d_0 a first difference)
+                if (H.bc != BC::periodic && (i < 2 || i > N - 3)) c = 0.0;
                 bool hit = false;
                 if (c < 0.0 && lx(i - 1) + lx(i) + lx(i + 1) > 0.0) { mx -= P.fct_relax * c; hit = true; }
                 if (c > 0.0 && ln(i - 1) + ln(i) + ln(i + 1) > 0.0) { mn -= P.fct_relax * c; hit = true; }

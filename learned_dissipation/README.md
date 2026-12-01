@@ -178,7 +178,8 @@ and 3: the level a and the dispersion channel s2) is specified in `learned/SPEC.
 `learned/golden_test.py` checks that they agree: initial data bit for bit, every step from the C++ trajectory to
 3.7e-16 (rho) and 2.6e-13 (q, E, p at the GMRES tolerance 1e-14), per-face dumps to 5.6e-15, the s2 term's Fourier
 symbol to 1.2e-15, the one-step 3x3 Fourier matrices against the linear model, and the gradients against finite
-differences. Item 2 (FCT bound relaxation) is not done yet.
+differences. Item 2 (FCT bound relaxation at smooth extrema) is round 3's `fctrelax=<kappa>` (`learned/SPEC.md`,
+section 13; off by default).
 
 **Round 1 result** (`learned/ROUND1.md`, reviewed independently):
 
@@ -218,6 +219,10 @@ differences. Item 2 (FCT bound relaxation) is not done yet.
   - It is not adopted as a general replacement for S2MAX. Next: resolution-aware training, dissipation behind strong
     shocks, and the FCT relaxation at smooth extrema.
 
+**Round 3 result** (`learned/ROUND3.md`, reviewed independently):
+
+<!-- README-R3 -->
+
 ## Layout
 
     bands/FIRST_ORDER.md, SECOND_ORDER.md     derivations, proofs, verification, review notes
@@ -237,18 +242,21 @@ differences. Item 2 (FCT bound relaxation) is not done yet.
     learned/golden_test.py C++ vs twin: initial data, teacher-forced steps, dumps, Fourier tests, gradients, benchmark
     learned/exact.py       exact references of the training problems (Riemann problems, periodic entropy waves)
     learned/bands_jax.py   the exact 1D band in JAX (edges and their derivatives; band_capped for the round-2 mapping)
-    learned/train.py       training, rounds 1 and 2 (pools, truncated backpropagation, Adam, 4-device shard_map;
-                           round 2: selection sets run to the final time)
+    learned/train.py       training, rounds 1-3 (pools, truncated backpropagation, Adam, 4-device shard_map;
+                           rounds 2-3: selection sets run to the final time; --resume, --fct-relax)
     learned/evaluate.py    C++ suite evaluation of trained weights against host, MEC, LW-FCT, EV-FCT, S2MAX and (round 2)
                            LW+s2f0.85, the best constant on the exact joint set
     learned/ROUND1.md      round-1 results, review and round-2 plan
     learned/ROUND2.md      round-2 results: pressure positivity, the exact joint set, training and evaluation
+    learned/ROUND3.md      round-3 results: the live level channel, new training data, the FCT relaxation at smooth
+                           extrema, seed noise
     learned/weights/round1/  the two round-1 checkpoints (not adopted), their configs and training logs
     learned/weights/round2/  the round-2 checkpoints, their configs and training logs
+    learned/weights/round3/  the round-3 checkpoints, their configs and training logs
 
 ## How to run
 
-    python learned_dissipation/experiments/verify_prototype.py      # about 11 min (checks 1-9)
+    python learned_dissipation/experiments/verify_prototype.py      # about 11 min (checks 1-10)
     python learned_dissipation/experiments/run_suite.py [--quick]
     python learned_dissipation/learned/golden_test.py               # about 21 min, 4 cores (needs jax, float64 on CPU)
     XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned_dissipation/learned/train.py \
@@ -259,6 +267,13 @@ differences. Item 2 (FCT bound relaxation) is not done yet.
         --round 2 --out learned_dissipation/build/train/r2c --iters 1200 --sel-alt --save-ckpts   # about 3 s per iteration
     python learned_dissipation/learned/evaluate.py <weights> --round 2 --label R2N --extra-cfl 0.2,0.8 \
         --out learned_dissipation/build/eval/r2n.json --md learned_dissipation/build/eval/r2n.md         # about 14 min
+    XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned_dissipation/learned/train.py \
+        --round 3 --out learned_dissipation/build/train/r3 --iters 1200 --sel-alt --save-ckpts   # about 50 min
+    python learned_dissipation/learned/train.py <the run's arguments> --resume    # after an interruption, bit for bit
+    XLA_FLAGS=--xla_force_host_platform_device_count=4 python learned_dissipation/learned/train.py \
+        --round 3 --fct-relax 0.25 --out learned_dissipation/build/train/r3x --iters 1200 --sel-alt --save-ckpts
+    python learned_dissipation/learned/evaluate.py <weights> --round 3 --fct-relax 0.25 --label R3X --extra-cfl 0.2,0.8 \
+        --out learned_dissipation/build/eval/r3x.json --md learned_dissipation/build/eval/r3x.md   # every method relaxed
 
     python learned_dissipation/bands/first_order.py                 # about 5 min (proofs, checks, tables, figures)
     python learned_dissipation/bands/second_order.py

@@ -898,6 +898,10 @@ def advective_flux(S, lam, eps, steps, params, dv, grid, opts, want=None):
                           jnp.where(neg, jnp.maximum(jnp.maximum(dm, d2), dp), 0.0))
             big = jnp.maximum(jnp.maximum(jnp.abs(dm), jnp.abs(d2)), jnp.abs(dp))
             c = jnp.where(jnp.abs(c) < opts.fct_relax_ratio * big, 0.0, c)
+            if grid.bc != "periodic":   # transmissive: not where the stencil i-2..i+2 reaches past the boundary
+                inner = np.zeros(N, dtype=bool)
+                inner[2:N - 2] = True
+                c = jnp.where(inner, c, 0.0)
             lmx = (r >= r[im1]) & (r >= r[ip1])
             lmn = (r <= r[im1]) & (r <= r[ip1])
             mx = jnp.where((c < 0.0) & (lmx[im1] | lmx | lmx[ip1]), mx - opts.fct_relax * c, mx)

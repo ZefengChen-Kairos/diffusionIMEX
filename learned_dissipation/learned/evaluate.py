@@ -26,6 +26,7 @@ contacts, Riemann, other) and with the three near-identical contact cases counte
 """
 import argparse
 import json
+import math
 import os
 import re
 import shutil
@@ -287,6 +288,7 @@ def from_json(args):
         args.label = labels[0]
     ok_all = all(r["ok"] for row in res.values() for m, r in row.items() if not m.startswith("_"))
     W = stored.get("summary", {}).get("weights", "?")
+    args.stored_relax = stored.get("summary", {}).get("fct_relax")   # SPEC section 13: kept with the recomputed summary
     return res, ok_all, len(names), W
 
 
@@ -316,12 +318,18 @@ def main():
         args.label = "NET"
     if args.fct_relax and (args.from_json or args.round == 1):
         ap.error("--fct-relax evaluates rounds 2-3 (not with --from-json)")
+    if not (args.fct_relax >= 0.0 and math.isfinite(args.fct_relax)) or not (0.0 <= args.fct_ratio <= 1.0):
+        ap.error("--fct-relax must be finite and >= 0, --fct-ratio in [0, 1]")
+    if not args.fct_relax and args.fct_ratio != 0.5:
+        ap.error("--fct-ratio needs --fct-relax")
     if args.label is not None and (args.label in RESERVED or args.label.startswith("_")):
         ap.error(f"--label {args.label}: the baseline names and names starting with '_' are reserved")
     res, ok_all, n_expected, W = from_json(args) if args.from_json else evaluate(args)
     summary = summarize(res, args.label, W, ok_all, n_expected)
     if args.fct_relax:
         summary["fct_relax"] = dict(kappa=args.fct_relax, sigma=args.fct_ratio)
+    elif getattr(args, "stored_relax", None):   # --from-json of a relaxed evaluation
+        summary["fct_relax"] = args.stored_relax
     print(json.dumps(summary))
     if args.out:
         with open(args.out, "w") as f:
