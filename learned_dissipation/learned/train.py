@@ -564,31 +564,36 @@ def selection_errors(probs, opts, params=None):
     return np.array(errs)
 
 
+def _chunks(n, chunk, n_dev):
+    """(rows, indices) of a pool of n problems in chunks of at most `chunk` rows, each padded with its last row to a
+    multiple of the devices, over which shard_map splits it (the problems are independent; the padding is dropped)."""
+    for i in range(0, n, chunk):
+        k = min(chunk, n - i)
+        yield k, np.minimum(np.arange(i, i + k + (-k) % n_dev), i + k - 1)
+
+
 def lw_baseline(bucket, pool, n_dev, chunk=64, opts=OPTS_LW, key="es_lw", rho_weighted=False):
     """Window-end errors of a baseline dose for every problem of the pool (key 'es_lw': LW-FCT); problems whose
     baseline run is invalid or not finite are dropped."""
     fwd = make_forward(bucket, opts, n_dev, rho_weighted)
     es, valid = [], []
-    n = len(pool["cfl"])
-    for i in range(0, n, chunk):
-        sl = slice(i, i + chunk)
-        e, t, v = fwd(None, jnp.asarray(pool["state"][sl]), jnp.asarray(pool["cfl"][sl]), jnp.asarray(pool["prob"][sl]))
-        es.append(np.asarray(e))
-        valid.append(np.asarray(v))
+    for k, ix in _chunks(len(pool["cfl"]), chunk, n_dev):
+        e, t, v = fwd(None, jnp.asarray(pool["state"][ix]), jnp.asarray(pool["cfl"][ix]), jnp.asarray(pool["prob"][ix]))
+        es.append(np.asarray(e)[:k])
+        valid.append(np.asarray(v)[:k])
     es, valid = np.concatenate(es), np.concatenate(valid)
     keep = valid & np.all(np.isfinite(es), axis=1) & (es.sum(1) > 1e-10)
     return {k: v[keep] for k, v in pool.items()} | {key: es[keep]}, int((~keep).sum())
 
 
-def evaluate(fwd, params, pool, chunk=64, key="es_lw"):
+def evaluate(fwd, params, pool, n_dev, chunk=64, key="es_lw"):
     """Mean and geometric mean of sum(es) / sum(pool[key]) over the valid problems, and the number of invalid ones."""
     L, V = [], []
-    n = len(pool["cfl"])
-    for i in range(0, n, chunk):
-        sl = slice(i, i + chunk)
-        e, t, v = fwd(params, jnp.asarray(pool["state"][sl]), jnp.asarray(pool["cfl"][sl]), jnp.asarray(pool["prob"][sl]))
-        L.append(np.asarray(e).sum(1) / pool[key][sl].sum(1))
-        V.append(np.asarray(v))
+    for k, ix in _chunks(len(pool["cfl"]), chunk, n_dev):
+        e, t, v = fwd(params, jnp.asarray(pool["state"][ix]), jnp.asarray(pool["cfl"][ix]),
+                      jnp.asarray(pool["prob"][ix]))
+        L.append(np.asarray(e)[:k].sum(1) / pool[key][ix[:k]].sum(1))
+        V.append(np.asarray(v)[:k])
     L, V = np.concatenate(L), np.concatenate(V)
     ok = V & np.isfinite(L)
     return float(L[ok].mean()), float(np.exp(np.log(L[ok]).mean())), int((~ok).sum())
@@ -722,9 +727,10 @@ def main():
     if args.resume and args.overwrite:
         ap.error("--overwrite and --resume exclude each other (resume a run started with --overwrite without it)")
     if not args.resume and not args.overwrite and os.path.exists(os.path.join(args.out, "config.json")):
+        missing = [n for n in ("resume.pkl", "log.jsonl", "pools.npz") if not os.path.exists(os.path.join(args.out, n))]
         ap.error(f"--out {args.out} holds a run (config.json): "
-                 + ("continue it with --resume, " if os.path.exists(os.path.join(args.out, "resume.pkl")) else
-                    "it has no resume.pkl to continue from; ")
+                 + (f"it has no {', '.join(missing[:-1]) + ' or ' if missing[:-1] else ''}{missing[-1]} to continue "
+                    f"from; " if missing else "continue it with --resume, ")
                  + "replace it with --overwrite, or choose another directory")
     if args.resume:   # what a resume reads (checked before anything is written)
         if not os.path.exists(os.path.join(args.out, "config.json")):
@@ -764,9 +770,8 @@ def main():
     n_dev = len(jax.devices())
     known = [b.name for b in (BUCKETS if rnd == 1 else BUCKETS2)]
     init_values = [v for v in (args.init_bias, args.init_bias_s2, args.init_gain) if v is not None]
-    for bad, msg in (   # values that would fail only after the run's first files are written
-            (args.batch % n_dev or args.val % n_dev,
-             f"--batch and --val must be multiples of the number of devices, {n_dev} (XLA_FLAGS)"),
+    for bad, msg in (   # invalid values, refused before anything is written (most would fail only later)
+            (args.batch % n_dev, f"--batch must be a multiple of the number of devices, {n_dev} (XLA_FLAGS)"),
             (any(n not in known for n in args.buckets.split(",")),
              f"--buckets {args.buckets}: the buckets are {','.join(known)}"),
             (args.val < 1, "--val must be >= 1"),
@@ -783,14 +788,20 @@ def main():
     init_layers = None
     if args.init_from and not args.resume:   # read and checked before anything is written (a resumed run takes its
         # parameters from resume.pkl and does not read the file)
-        outs = [os.path.join(args.out, n) for n in OUTPUTS]   # the files this run overwrites or deletes
+        def written(n):   # a checkpoint of this run: one of its validations
+            k = int(n[2:-4])
+            return n == f"it{k:05d}.txt" and k <= args.iters and (k % args.val_every == 0 or k == args.iters)
+        outs = [os.path.join(args.out, n) for n in OUTPUTS   # the files this run overwrites or deletes
+                if args.overwrite or not (n == "log.jsonl.tmp" or n == "last.txt" and args.iters < 1)]
         ck = os.path.join(args.out, "ckpt")
         if (args.overwrite or args.save_ckpts) and os.path.isdir(ck):
-            outs += [os.path.join(ck, n) for n in os.listdir(ck) if re.fullmatch(r"it\d{5,}\.txt", n)]
-        if os.path.exists(args.init_from) and any(os.path.exists(o) and os.path.samefile(args.init_from, o)
-                                                  for o in outs):   # (also through a symbolic or hard link)
-            ap.error(f"--init-from {args.init_from} is (or is linked to) an output of the run in --out, which this run "
-                     f"overwrites or deletes: copy it elsewhere first")
+            outs += [os.path.join(ck, n) for n in sorted(os.listdir(ck))
+                     if re.fullmatch(r"it\d{5,}\.txt", n) and (args.overwrite or written(n))]
+        same = [o for o in outs if os.path.exists(args.init_from) and os.path.exists(o)
+                and os.path.samefile(args.init_from, o)]   # (also through a symbolic or hard link)
+        if same:
+            ap.error(f"--init-from {args.init_from} is, or is linked to, {same[0]}, which this run overwrites or "
+                     f"deletes: copy it elsewhere first")
         try:   # the checks of ldo_net.hpp
             init_layers = [(np.array(W, dtype=np.float64), np.array(b, dtype=np.float64))
                            for W, b in netio.load(args.init_from)]
@@ -995,12 +1006,12 @@ def main():
         rec = dict(event="val", it=it)
         tot = []
         for b in buckets:
-            m, gm, bad = evaluate(fwds[b.name], params, vals[b.name], key="es_base")
+            m, gm, bad = evaluate(fwds[b.name], params, vals[b.name], n_dev, key="es_base")
             rec[b.name] = round(m, 5)
             rec[b.name + "_geo"] = round(gm, 5)
             rec[b.name + "_bad"] = bad
             if args.baseline != "lw":
-                rec[b.name + "_vs_lw"] = round(evaluate(fwds[b.name], params, vals[b.name], key="es_lw")[0], 5)
+                rec[b.name + "_vs_lw"] = round(evaluate(fwds[b.name], params, vals[b.name], n_dev, key="es_lw")[0], 5)
             tot.append(m)
         rec["val"] = float(np.mean(tot))
         score = rec["val"]

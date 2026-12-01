@@ -151,10 +151,11 @@ Such stagnation problems were missing from the training data.
     relative recorded path is taken from the current directory or from any directory above `--out`).
   - **Fresh runs.** A fresh run refuses a directory that holds a run (its `config.json`). `--overwrite` replaces that
     run: its outputs, checkpoints included, are deleted first and `config.json` last, so none of them stays next to the
-    new run's (after an interrupted `--overwrite` the directory still holds a run). Option values that would fail
-    later are refused before anything is written: unknown buckets, `--val-every` or `--val` below 1, a batch outside
-    1 to `--pool`, a batch or validation set not divisible by the number of devices, a negative `--iters` or `--seed`,
-    `--sel-N` below 3, and a non-finite or negative `--lr` or `--init-gain` (or a non-finite `--init-bias*`).
+    new run's (after an interrupted `--overwrite` the directory still holds a run). Invalid option values are refused
+    before anything is written: unknown buckets, `--val-every` or `--val` below 1, a batch outside 1 to `--pool` or not
+    divisible by the number of devices, a negative `--iters` or `--seed`, `--sel-N` below 3, and a non-finite or
+    negative `--lr` or `--init-gain` (or a non-finite `--init-bias*`). Pools and validation sets may have any size:
+    they run in chunks padded to a multiple of the devices.
 
 **A design caveat.** The stagnation family and the warm start were chosen after seeing CollidingStreams, a suite case,
 fail. The well-resolved smooth data were chosen after seeing smooth at N = 400 fail. The selection set stays

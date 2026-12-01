@@ -9,8 +9,9 @@ Hidden layers use tanh, the last layer is linear: h_{l+1} = tanh(h_l @ W_l + b_l
     init_random(sizes, seed, ...) larger random weights for tests (outputs spread over their whole range)
     forward(x, layers)            numpy reference forward pass, x of shape (..., n_in)
 """
+import ctypes
+import locale
 import math
-import re
 
 import numpy as np
 
@@ -18,14 +19,24 @@ MAGIC = "LDONET v1"
 SIZES = (8, 32, 32, 2)
 
 
+MAX_LAYERS, MAX_WIDTH = 64, 1024   # the limits of ldo_net.hpp
+
+
 def save(path, layers):
-    """Write the text format; ValueError for a non-finite number, which load and ldo_net.hpp refuse."""
+    """Write the text format; ValueError, before anything is written, for a network that the readers refuse (no layer
+    or more than MAX_LAYERS, a size outside 1 to MAX_WIDTH, layers that do not chain, a non-finite number)."""
     layers = [(np.asarray(W, dtype=np.float64), np.asarray(b, dtype=np.float64)) for W, b in layers]
+    if not 1 <= len(layers) <= MAX_LAYERS:
+        raise ValueError(f"{path}: {len(layers)} layers, the readers take 1 to {MAX_LAYERS}")
     for l, (W, b) in enumerate(layers):
         if W.ndim != 2 or b.shape != (W.shape[1],):
             raise ValueError(f"{path}: layer {l}: W {W.shape} and b {b.shape} do not form a dense layer")
+        if not (1 <= W.shape[0] <= MAX_WIDTH and 1 <= W.shape[1] <= MAX_WIDTH):
+            raise ValueError(f"{path}: layer {l}: W {W.shape}, the readers take sizes 1 to {MAX_WIDTH}")
+        if l and W.shape[0] != layers[l - 1][0].shape[1]:
+            raise ValueError(f"{path}: layer {l}: {W.shape[0]} inputs after {layers[l - 1][0].shape[1]} outputs")
         if not (np.all(np.isfinite(W)) and np.all(np.isfinite(b))):
-            raise ValueError(f"{path}: layer {l}: non-finite weights, which the readers refuse")
+            raise ValueError(f"{path}: layer {l}: non-finite weights")
     with open(path, "w") as f:
         f.write(MAGIC + "\n")
         f.write(f"{len(layers)}\n")
@@ -36,53 +47,49 @@ def save(path, layers):
             f.write(" ".join(f"{v:.17g}" for v in b) + "\n")
 
 
-MAX_LAYERS, MAX_WIDTH = 64, 1024   # the limits of ldo_net.hpp
-_SPACE = " \t\n\v\f\r"   # isspace in the C locale: what strtod and strtol skip before a number
-_DEC = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?", re.ASCII)
-_HEX = re.compile(r"[+-]?0[xX](?:[0-9a-fA-F]+\.?[0-9a-fA-F]*|\.[0-9a-fA-F]+)(?:[pP][+-]?\d+)?", re.ASCII)
-_NONFINITE = re.compile(r"[+-]?(?:inf|nan)", re.IGNORECASE)   # the start of what strtod reads as inf or nan
-_INT = re.compile(r"[+-]?\d+", re.ASCII)
-_TOKEN = re.compile(r"[^ \t]*")   # (for the messages)
+# load follows the loop of Net::load and reads the numbers with the C library's strtod and strtol, which Net::load
+# calls: the two readers accept the same files and read the same values (glibc's strtod rounds some subnormal inputs
+# differently from Python's float())
+_libc = ctypes.CDLL(None)
+_strtod, _strtol = _libc.strtod, _libc.strtol
+_strtod.restype, _strtod.argtypes = ctypes.c_double, (ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))
+_strtol.restype, _strtol.argtypes = ctypes.c_long, (ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p), ctypes.c_int)
 
 
-def _long(t):   # strtol: the value, saturated at the range of a 64-bit long
-    d = t.lstrip("+-").lstrip("0")
-    v = int(d) if 0 < len(d) < 30 else (2 ** 63 if d else 0)
-    return max(-2 ** 63, min(2 ** 63 - 1, -v if t[0] == "-" else v))
+def _token(line, i, n):   # the text from i to the next space or tab, for the messages (as Net::load prints it)
+    j = i
+    while j < n and line[j] not in b" \t":
+        j += 1
+    return line[i:j].decode("latin-1")
 
 
-def _fields(s, count, integers):
-    """The numbers of a line as Net::load reads them: after spaces and tabs, each number as strtod (strtol) reads it,
-    from any white space before it; an integer must end at a space, a tab or the end of the line, which a NUL ends
-    (c_str()). Returns (values, None) or (None, the error)."""
-    s = s.split("\0", 1)[0]
+def _fields(line, count, integers):
+    """The numbers of a line (bytes) as Net::load reads them: after spaces and tabs, each one as strtod (strtol, which
+    must stop at a space, a tab or the end) reads it; a NUL ends the line (c_str()). (values, None) or (None, error)."""
+    buf = ctypes.create_string_buffer(line)
+    base, end = ctypes.addressof(buf), ctypes.c_void_p()
+    n = line.find(b"\0")
+    n = len(line) if n < 0 else n
     out, i = [], 0
     while True:
-        while i < len(s) and s[i] in " \t":
+        while i < n and line[i] in b" \t":
             i += 1
-        if i == len(s):
+        if i == n:
             break
-        j = i
-        while j < len(s) and s[j] in _SPACE:
-            j += 1
         if integers:
-            m = _INT.match(s, j)
-            if m is None or (m.end() < len(s) and s[m.end()] not in " \t"):
-                return None, f"not an integer: {_TOKEN.match(s, i).group()!r}"
-            out.append(_long(m.group()))
+            v = _strtol(base + i, ctypes.byref(end), 10)
+            k = end.value - base
+            if k == i or (k < n and line[k] not in b" \t"):
+                return None, f"not an integer: {_token(line, i, n)!r}"
         else:
-            m = _HEX.match(s, j) or _DEC.match(s, j)
-            if m is None:
-                return None, ("non-finite number" if _NONFINITE.match(s, j)
-                              else f"not a number: {_TOKEN.match(s, i).group()!r}")
-            try:
-                v = float.fromhex(m.group()) if m.re is _HEX else float(m.group())
-            except OverflowError:   # (a hexadecimal number beyond the double range: strtod gives HUGE_VAL)
-                v = math.inf
+            v = _strtod(base + i, ctypes.byref(end))
+            k = end.value - base
+            if k == i:
+                return None, f"not a number: {_token(line, i, n)!r}"
             if not math.isfinite(v):
                 return None, "non-finite number"
-            out.append(v)
-        i = m.end()
+        out.append(v)
+        i = k
     if len(out) != count:
         return None, f"expected {count} {'integers' if integers else 'numbers'}, found {len(out)}"
     return out, None
@@ -93,47 +100,47 @@ def load(path):
     values, and the others refused with a ValueError naming the file and line (a number missing, one too many, or one
     C++ does not read, e.g. 1_0; a non-finite number; 0 or more than 64 layers; a layer size outside 1-1024 or unequal
     to the previous layer's output size; anything but blank lines after the last layer)."""
-    with open(path, encoding="latin-1", newline="") as f:   # the bytes as they are, lines split at \n only
-        lines = f.read().split("\n")
-    if lines[-1] == "":   # a final newline ends the last line (std::getline)
-        lines.pop()
-    pos = 0
+    if locale.localeconv()["decimal_point"] != ".":   # strtod's numbers are those of the C locale only there
+        raise RuntimeError("netio.load needs a numeric locale with '.' as its decimal point (LC_NUMERIC=C)")
+    with open(path, "rb") as f:   # line by line, split at \n only (std::getline)
+        lineno = 0
 
-    def fail(what):
-        raise ValueError(f"{path}:{pos}: {what}")
+        def fail(what):
+            raise ValueError(f"{path}:{lineno}: {what}")
 
-    def fields(count, integers=False):   # exactly `count` numbers on the next line
-        nonlocal pos
-        pos += 1
-        if pos > len(lines):
-            fail("unexpected end of file")
-        out, err = _fields(lines[pos - 1].removesuffix("\r"), count, integers)
-        if err:
-            fail(err)
-        return out
+        def nxt():
+            nonlocal lineno
+            lineno += 1
+            line = f.readline()
+            if not line:
+                fail("unexpected end of file")
+            return line.removesuffix(b"\n").removesuffix(b"\r")
 
-    pos += 1
-    if not lines:
-        fail("unexpected end of file")
-    if lines[0].removesuffix("\r").rstrip(" \t") != MAGIC:
-        fail(f"not an {MAGIC} weights file")
-    L, = fields(1, integers=True)
-    if not 1 <= L <= MAX_LAYERS:
-        fail(f"bad number of layers {L}")
-    layers = []
-    for _ in range(L):
-        n_in, n_out = fields(2, integers=True)
-        if not (1 <= n_in <= MAX_WIDTH and 1 <= n_out <= MAX_WIDTH):
-            fail("bad layer size")
-        if layers and n_in != layers[-1][0].shape[1]:
-            fail("layer input size does not match the previous output size")
-        W = np.array([fields(n_out) for _ in range(n_in)], dtype=np.float64)
-        b = np.array(fields(n_out), dtype=np.float64)
-        layers.append((W, b))
-    for line in lines[pos:]:   # only blank lines may follow
-        pos += 1
-        if line.strip(" \t\r"):
-            fail("unexpected content after the last layer")
+        def fields(count, integers=False):   # exactly `count` numbers on the next line
+            out, err = _fields(nxt(), count, integers)
+            if err:
+                fail(err)
+            return out
+
+        if nxt().rstrip(b" \t") != MAGIC.encode():
+            fail(f"not an {MAGIC} weights file")
+        L, = fields(1, integers=True)
+        if not 1 <= L <= MAX_LAYERS:
+            fail(f"bad number of layers {L}")
+        layers = []
+        for _ in range(L):
+            n_in, n_out = fields(2, integers=True)
+            if not (1 <= n_in <= MAX_WIDTH and 1 <= n_out <= MAX_WIDTH):
+                fail("bad layer size")
+            if layers and n_in != layers[-1][0].shape[1]:
+                fail("layer input size does not match the previous output size")
+            W = np.array([fields(n_out) for _ in range(n_in)], dtype=np.float64)
+            b = np.array(fields(n_out), dtype=np.float64)
+            layers.append((W, b))
+        for line in f:   # only blank lines may follow
+            lineno += 1
+            if line.removesuffix(b"\n").strip(b" \t\r"):
+                fail("unexpected content after the last layer")
     return layers
 
 
